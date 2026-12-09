@@ -24,6 +24,7 @@ const { authorizeTelegramWebhookRequest } = require('../telegramWebhookAuth');
 const {
   buildTargetLabel,
   parseCommandTarget,
+  parseTelegramCommand,
   resolveTargetUser,
 } = require('../telegramCommandTarget');
 const { liveStats } = require('../gameLogic');
@@ -51,7 +52,7 @@ const {
 
 const APP_URL     = 'https://peeper.frenzyradio.online';
 const PROD_HTML_DIR = '/var/www/peeper.frenzyradio.online/html';
-const BOT_USERNAME = 'Peepergochi_bot';
+const BOT_USERNAME = process.env.PEEPER_BOT_USERNAME || 'PeeperGame';
 const INLINE_CACHE_DIR = path.join(getHtmlRoot(), 'generated', 'inline');
 const INLINE_CACHE_URL = `${APP_URL}/generated/inline`;
 const CANVAS_SIZE = 500;
@@ -153,7 +154,11 @@ function openAppButton(label, chatId) {
     return { text: label, web_app: { url: APP_URL }, style: 'success' };
   }
   // In groups — link to bot, user taps and Mini App opens in private chat
-  return { text: label, url: 'https://t.me/Peepergochi_bot', style: 'success' };
+  return { text: label, url: `https://t.me/${BOT_USERNAME}`, style: 'success' };
+}
+
+function escapeHtml(text) {
+  return String(text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
 async function sendMessage(chatId, text, replyMarkup) {
@@ -1356,7 +1361,7 @@ async function handleMyFamilyV2(chatId, fromUserId, firstName) {
 // /together - render two peepers side by side
 async function handleTogether(chatId, fromUserId, firstName, targetUser, targetLabel) {
   if (!targetUser) {
-    await sendMessage(chatId, `Usage: /together @username, /together <mention>, or reply /together\n${targetLabel ? `${targetLabel} hasn't joined Peeper yet 🥲` : 'Example: /together @friend_name'}`);
+    await sendMessage(chatId, `Use /together @username or reply to a player's message with /together.\n${targetLabel ? `${escapeHtml(targetLabel)} hasn't joined Peeper yet 🥲` : 'Example: /together @friend_name'}`);
     return;
   }
 
@@ -1545,7 +1550,7 @@ async function handleMyHome(chatId, fromUserId, firstName) {
 
   if (!user || !peeper) {
     await sendMessage(chatId,
-      `Hey ${firstName || 'there'}! 👋\n\nYou don't have a Peeper yet — come join and get your own frog! 🐸`,
+      `Hey ${escapeHtml(firstName || 'there')}! 👋\n\nYou don't have a Peeper yet — come join and get your own frog! 🐸`,
       { inline_keyboard: [[openAppButton('🐸 Get my Peeper', chatId)]] }
     );
     return;
@@ -1563,7 +1568,7 @@ async function handleMyHome(chatId, fromUserId, firstName) {
   const live = liveStats(peeper);
   const peeperWithLive = { ...peeper, ...live };
   const caption = [
-    `🏠 <b>${firstName || user.first_name}'s Home</b>`,
+    `🏠 <b>${escapeHtml(firstName || user.first_name || 'Peeper')}'s Home</b>`,
     live.alive ? 'A cozy place for your Peeper.' : '<i>Your Peeper is resting here...</i>',
   ].join('\n');
   const markup = { inline_keyboard: [[openAppButton('🏠 Open Personal Home', chatId)]] };
@@ -1585,8 +1590,8 @@ async function handleMyHome(chatId, fromUserId, firstName) {
 async function handleVisitHome(chatId, fromUserId, firstName, owner, targetLabel) {
   if (!owner) {
     await sendMessage(chatId, targetLabel
-      ? `${targetLabel} has not joined Peeper yet.`
-      : 'Usage: /visit @username, /visit <mention>, or reply /visit');
+      ? `${escapeHtml(targetLabel)} has not joined Peeper yet.`
+      : "Use /visit @username or reply to a player's message with /visit.");
     return;
   }
 
@@ -1594,7 +1599,7 @@ async function handleVisitHome(chatId, fromUserId, firstName, owner, targetLabel
 
   if (!viewer) {
     await sendMessage(chatId,
-      `Hey ${firstName || 'there'}! You need your own Peeper before you can visit other homes.`,
+      `Hey ${escapeHtml(firstName || 'there')}! You need your own Peeper before you can visit other homes.`,
       { inline_keyboard: [[openAppButton('🐸 Open Peeper', chatId)]] }
     );
     return;
@@ -1607,7 +1612,7 @@ async function handleVisitHome(chatId, fromUserId, firstName, owner, targetLabel
 
   const ownerHome = getFullHomeState(owner.id);
   if (!ownerHome?.home?.owned) {
-    await sendMessage(chatId, `${owner.first_name || owner.username || 'This player'} does not have a Personal Home yet.`);
+    await sendMessage(chatId, `${escapeHtml(owner.first_name || owner.username || 'This player')} does not have a Personal Home yet.`);
     return;
   }
 
@@ -1619,7 +1624,7 @@ async function handleVisitHome(chatId, fromUserId, firstName, owner, targetLabel
   }
 
   const caption = [
-    `🏠 <b>${viewer.first_name || firstName} visiting ${owner.first_name || owner.username}'s home</b>`,
+    `🏠 <b>${escapeHtml(viewer.first_name || firstName || 'Peeper')} visiting ${escapeHtml(owner.first_name || owner.username || 'another Peeper')}'s home</b>`,
     'A cozy little visit.',
   ].join('\n');
   const markup = { inline_keyboard: [[openAppButton('🏠 Open Peeper', chatId)]] };
@@ -1681,7 +1686,7 @@ router.post('/', express.json(), async (req, res) => {
     const chatId    = message.chat?.id;
     const fromId    = message.from?.id;
     const firstName = message.from?.first_name || '';
-    const rawText   = (message.text || '').trim();
+    const command   = parseTelegramCommand(message.text, BOT_USERNAME);
 
     syncUserIdentityFromTelegram(message.from);
 
@@ -1690,24 +1695,22 @@ router.post('/', express.json(), async (req, res) => {
       return;
     }
 
-    // Strip bot mention: "/mypeeper@PeeperBot" → "/mypeeper"
-    const text = rawText.replace(/@[A-Za-z0-9_]*[Bb]ot\b/, '').trim();
+    if (!chatId || !command) return;
+    const { name, args } = command;
 
-    if (!chatId || !text) return;
-
-    if (text === '/start' || text.startsWith('/start ')) {
+    if (name === '/start') {
       await handleStart(chatId);
-    } else if (text === '/paysupport' || text.startsWith('/paysupport ')) {
+    } else if (name === '/paysupport') {
       await handlePaySupport(chatId);
-    } else if (text === '/mypeeper') {
+    } else if (name === '/mypeeper' && !args) {
       await handleMyPeeper(chatId, fromId, firstName);
-    } else if (text === '/myhome') {
+    } else if (name === '/myhome' && !args) {
       await handleMyHome(chatId, fromId, firstName);
-    } else if (text === '/pngpeeper') {
+    } else if (name === '/pngpeeper' && !args) {
       await handlePNGPeeper(chatId, fromId, firstName);
-    } else if (text === '/myfamily') {
+    } else if (name === '/myfamily' && !args) {
       await handleMyFamilyV2(chatId, fromId, firstName);
-    } else if (text === '/notifications' || text === '/settings') {
+    } else if ((name === '/notifications' || name === '/settings') && !args) {
       const user = db.prepare('SELECT * FROM users WHERE telegram_id = ?').get(String(fromId));
       if (!user) {
         await sendMessage(
@@ -1718,10 +1721,10 @@ router.post('/', express.json(), async (req, res) => {
         return;
       }
       await sendNotificationSettingsMenu(chatId, user);
-    } else if (text.startsWith('/visit')) {
+    } else if (name === '/visit') {
       const target = parseCommandTarget(message, '/visit');
       await handleVisitHome(chatId, fromId, firstName, resolveTargetUser(db, target), target ? buildTargetLabel(target) : '');
-    } else if (text.startsWith('/together')) {
+    } else if (name === '/together') {
       const target = parseCommandTarget(message, '/together');
       await handleTogether(chatId, fromId, firstName, resolveTargetUser(db, target), target ? buildTargetLabel(target) : '');
     }

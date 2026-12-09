@@ -2,18 +2,21 @@ function firstNameLabel(user) {
   return user?.first_name || user?.username || null;
 }
 
+const COMMAND_START = /^\s*(\/[a-z0-9_]+)(?:@([a-z0-9_]+))?(?=\s|$)/i;
+
+function parseTelegramCommand(text, botUsername) {
+  const match = String(text || '').match(COMMAND_START);
+  if (!match || (match[2] && match[2].toLowerCase() !== botUsername.toLowerCase())) return null;
+  return { name: match[1].toLowerCase(), args: text.slice(match[0].length).trim() };
+}
+
 function getCommandEndOffset(text, commandName) {
   const start = String(text || '').search(/\S/);
   if (start < 0) return 0;
 
-  const rest = text.slice(start);
-  const match = rest.match(/^\/[A-Za-z0-9_]+(?:@[A-Za-z0-9_]+)?/);
-  if (!match) return start;
-
-  const commandToken = match[0];
-  const bareCommand = commandToken.replace(/@[A-Za-z0-9_]+$/, '');
-  if (bareCommand.toLowerCase() !== commandName.toLowerCase()) return start;
-  return start + commandToken.length;
+  const match = text.match(COMMAND_START);
+  if (!match || match[1].toLowerCase() !== commandName.toLowerCase()) return start;
+  return match[0].length;
 }
 
 function entityText(text, entity) {
@@ -88,6 +91,7 @@ function resolveTargetUser(db, target) {
 
 module.exports = {
   buildTargetLabel,
+  parseTelegramCommand,
   parseCommandTarget,
   resolveTargetUser,
 };
