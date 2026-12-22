@@ -1,8 +1,8 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import FamilyProfile from '../components/FamilyProfile';
 import SupporterStar from '../components/SupporterStar';
 import { ProfileAvatar, ProfileName } from '../components/ProfileCustomization';
-import * as api from '../api';
+import { useTabData } from '../hooks/tabData';
 
 function formatAge(seconds) {
   const d = Math.floor(seconds / 86400);
@@ -22,20 +22,7 @@ function formatGiftCount(count) {
   return `${value} gift${value === 1 ? '' : 's'}`;
 }
 
-function FamilyLeaderboardTab({ onViewProfile, onSelectFamily }) {
-  const [rows, setRows]       = useState([]);
-  const [loading, setLoading] = useState(true);
-
-  useEffect(() => {
-    api.getFamilyLeaderboard(50)
-      .then(r => setRows(r.leaderboard || []))
-      .catch(console.error)
-      .finally(() => setLoading(false));
-  }, []);
-
-  if (loading) return (
-    <div style={{ textAlign: 'center', padding: 40, color: 'var(--text-hint)', fontSize: 13 }}>Loading…</div>
-  );
+function FamilyLeaderboardTab({ rows, onSelectFamily }) {
   if (rows.length === 0) return (
     <div style={{ textAlign: 'center', padding: 40, color: 'var(--text-hint)' }}>No families yet!</div>
   );
@@ -119,23 +106,27 @@ function LeaderboardList({ rows, type, onViewProfile }) {
   );
 }
 
-export default function LeaderboardScreen({ onViewProfile }) {
-  const [activeTab,       setActiveTab]     = useState('longevity');
-  const [longevityData,   setLongevityData] = useState([]);
-  const [giftsData,       setGiftsData]     = useState([]);
-  const [loading,         setLoading]       = useState(false);
-  const [viewingFamilyId, setViewingFamilyId] = useState(null);
+function Board({ source, type, onViewProfile, onSelectFamily }) {
+  const { data: rows, failed, retry } = useTabData(source);
+  if (failed) return <button type="button" className="btn btn-secondary btn-full" onClick={retry}>Retry loading ranks</button>;
+  if (!rows) return (
+    <div role="status" aria-label="Loading ranks">
+      {Array.from({ length: 6 }, (_, index) => (
+        <div key={index} className="lb-row" aria-hidden="true">
+          <div style={{ width: 42, height: 42, borderRadius: '50%', background: 'var(--border)' }} />
+          <div style={{ width: '44%', height: 12, borderRadius: 6, background: 'var(--border)' }} />
+        </div>
+      ))}
+    </div>
+  );
+  return type === 'families'
+    ? <FamilyLeaderboardTab rows={rows} onSelectFamily={onSelectFamily} />
+    : <LeaderboardList rows={rows} type={type} onViewProfile={onViewProfile} />;
+}
 
-  useEffect(() => {
-    setLoading(true);
-    Promise.all([api.getLongevityBoard(), api.getGiftsBoard()])
-      .then(([lon, gif]) => {
-        setLongevityData(lon.leaderboard || []);
-        setGiftsData(gif.leaderboard || []);
-      })
-      .catch(console.error)
-      .finally(() => setLoading(false));
-  }, []);
+export default function LeaderboardScreen({ boards, onViewProfile }) {
+  const [activeTab, setActiveTab] = useState('longevity');
+  const [viewingFamilyId, setViewingFamilyId] = useState(null);
 
   if (viewingFamilyId) return (
     <FamilyProfile
@@ -159,15 +150,8 @@ export default function LeaderboardScreen({ onViewProfile }) {
           👨‍👩‍👧 Families
         </button>
       </div>
-      {loading && activeTab !== 'families' ? (
-        <div style={{ textAlign: 'center', padding: 40, color: 'var(--text-hint)', fontSize: 13 }}>Loading…</div>
-      ) : activeTab === 'longevity' ? (
-        <LeaderboardList rows={longevityData} type="longevity" onViewProfile={onViewProfile} />
-      ) : activeTab === 'gifts' ? (
-        <LeaderboardList rows={giftsData} type="gifts" onViewProfile={onViewProfile} />
-      ) : (
-        <FamilyLeaderboardTab onViewProfile={onViewProfile} onSelectFamily={setViewingFamilyId} />
-      )}
+      <Board key={activeTab} source={boards[activeTab]} type={activeTab}
+        onViewProfile={onViewProfile} onSelectFamily={setViewingFamilyId} />
     </div>
   );
 }

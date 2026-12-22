@@ -6,15 +6,17 @@ import { useUpdates, useRefresh } from './hooks/useUpdates';
 import { shouldPauseAppPolling } from './utils/gameplayRuntime.mjs';
 import HomeScreen       from './screens/HomeScreen';
 import { isAdmin }      from './adminConfig';
-const GiftScreen = lazy(() => import('./screens/GiftScreen'));
-const LeaderboardScreen = lazy(() => import('./screens/LeaderboardScreen'));
-const ProfileScreen = lazy(() => import('./screens/ProfileScreen'));
-const FamilyScreen = lazy(() => import('./screens/FamilyScreen'));
-const OutfitsScreen = lazy(() => import('./screens/OutfitsScreen'));
-const FamilyProfile = lazy(() => import('./components/FamilyProfile'));
-const AdminScreen = lazy(() => import('./screens/AdminScreen'));
-const GlobalChatScreen = lazy(() => import('./screens/GlobalChatScreen'));
+import GiftScreen from './screens/GiftScreen';
+import LeaderboardScreen from './screens/LeaderboardScreen';
+import FamilyScreen from './screens/FamilyScreen';
+import OutfitsScreen from './screens/OutfitsScreen';
+import FamilyProfile from './components/FamilyProfile';
+import GlobalChatScreen from './screens/GlobalChatScreen';
 import FrontierBoundary from './frontier/FrontierBoundary';
+import { createTabData } from './hooks/tabData';
+
+const ProfileScreen = lazy(() => import('./screens/ProfileScreen'));
+const AdminScreen = lazy(() => import('./screens/AdminScreen'));
 const FrontierScreen = lazy(() => import('./screens/FrontierScreen'));
 
 // ── Tabs config ─────────────────────────────────────────────────────────────
@@ -158,6 +160,17 @@ function AppContent() {
   }, [user?.id]);
 
   const signedIn = Boolean(user?.id && initialized && !error);
+  const tabData = React.useMemo(createTabData, [user?.id]);
+  useEffect(() => {
+    if (!signedIn) return;
+    // Let the home screen paint first. Do not fetch any gift images or avatars here.
+    const timer = window.setTimeout(() => {
+      if (document.hidden || navigator.onLine === false || api.sessionExpired()) return;
+      void Promise.allSettled([tabData.gift.load(), tabData.longevity.load()]);
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [signedIn, tabData]);
+
   const polling = signedIn && !shouldPauseAppPolling({ gameplayOpen });
   useUpdates(signedIn && activeTab !== 'world');
   useRefresh(refreshGiftBadge, polling, 30000, 'gifts');
@@ -361,7 +374,6 @@ function AppContent() {
             onOpenFrontier={() => { setFrontierMissionId(null); setActiveTab('world'); }}
           />
         </div>
-        <Suspense fallback={<div role="status" style={{padding: 20}}>Loading…</div>}>
         {viewingFamilyId && (
         <div style={{
           position: 'fixed', inset: 0, zIndex: 100,
@@ -388,7 +400,7 @@ function AppContent() {
           />
         </div>
       )}
-      {activeTab === 'outfits'     && <OutfitsScreen />}
+        {activeTab === 'outfits' && <OutfitsScreen />}
         {activeTab === 'family'      && (
           <FamilyScreen
             onViewProfile={(uid) => { setProfileUserId(uid); setShowProfile(true); }}
@@ -398,8 +410,8 @@ function AppContent() {
             onGameplayOpenChange={setGameplayOpen}
           />
         )}
-        {activeTab === 'gift'        && <GiftScreen initialRecipient={giftRecipient} key={giftRecipient?.id ?? 'no-recipient'} />}
-        {activeTab === 'leaderboard' && <LeaderboardScreen onViewProfile={(id) => openProfile(id)} />}
+        {activeTab === 'gift'        && <GiftScreen catalog={tabData.gift} initialRecipient={giftRecipient} key={giftRecipient?.id ?? 'no-recipient'} />}
+        {activeTab === 'leaderboard' && <LeaderboardScreen boards={tabData} onViewProfile={(id) => openProfile(id)} />}
         {activeTab === 'chat'        && (
           <GlobalChatScreen
             onOpenFrontier={id => {setFrontierMissionId(id);setActiveTab('world');}}
@@ -415,7 +427,8 @@ function AppContent() {
             onUnreadChange={setGlobalUnreadCount}
           />
         )}
-        {activeTab === 'admin' && userIsAdmin && <AdminScreen />}
+        <Suspense fallback={<div role="status" style={{padding: 20}}>Opening admin…</div>}>
+          {activeTab === 'admin' && userIsAdmin && <AdminScreen />}
         </Suspense>
       </div>
 
@@ -425,6 +438,10 @@ function AppContent() {
           <button
             key={tab.id}
             className={`tab-item ${activeTab === tab.id ? 'active' : ''}`}
+            onPointerDown={() => {
+              if (tab.id === 'gift') tabData.gift.load().catch(() => {});
+              if (tab.id === 'leaderboard') tabData.longevity.load().catch(() => {});
+            }}
             onClick={() => { setActiveTab(tab.id); if (tab.id !== 'gift') setGiftRecipient(null); }}
           >
             <span className="tab-icon-wrap">

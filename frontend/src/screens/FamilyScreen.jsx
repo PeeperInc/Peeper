@@ -4,9 +4,10 @@ import FamilyProfile from '../components/FamilyProfile';
 import BottomSheet from '../components/BottomSheet';
 import SupporterStar from '../components/SupporterStar';
 import { ProfileAvatar, ProfileName } from '../components/ProfileCustomization';
-import FamilyExpeditionTab from './FamilyExpeditionTab';
 import { useApp } from '../context/AppContext';
 import * as api from '../api';
+
+const FamilyExpeditionTab = React.lazy(() => import('./FamilyExpeditionTab'));
 
 function formatBigFeastCooldown(seconds) {
   const safeSeconds = Math.max(0, Math.floor(seconds || 0));
@@ -1128,7 +1129,9 @@ export default function FamilyScreen({ familyUnreadCount, onViewProfile, onFamil
       )}
 
       {activeTab === 'expedition' && (
-        <FamilyExpeditionTab onExpeditionChange={load} onClose={() => setActiveTab('members')} />
+        <React.Suspense fallback={<div role="status" style={{ textAlign: 'center', padding: 24 }}>Opening expedition…</div>}>
+          <FamilyExpeditionTab onExpeditionChange={load} onClose={() => setActiveTab('members')} />
+        </React.Suspense>
       )}
 
       {activeTab === 'chat' && (
