@@ -1,3 +1,4 @@
+import { useTabData } from '../hooks/tabData';
 import { giftPreview } from '../utils/giftPreview';
 import React, { useState, useCallback, useEffect, useMemo, useRef } from 'react';
 import { useApp } from '../context/AppContext';
@@ -95,12 +96,13 @@ function Steps({ current }) {
   );
 }
 
-export default function GiftScreen({ initialRecipient = null }) {
+export default function GiftScreen({ catalog, initialRecipient = null }) {
   const { user, sendGift } = useApp();
 
   const [step,          setStep]          = useState(1);
-  const [giftCatalog,   setGiftCatalog]   = useState([]);
-  const [catalogLoading,setCatalogLoading]= useState(true);
+  const { data: gifts, failed, retry } = useTabData(catalog);
+  const giftCatalog = gifts ?? [];
+  const catalogLoading = gifts === undefined;
   const [selectedGift,  setSelectedGift]  = useState(null);
   const [giftQuery,     setGiftQuery]     = useState('');
   const [giftSort,      setGiftSort]      = useState('price_asc');
@@ -112,16 +114,6 @@ export default function GiftScreen({ initialRecipient = null }) {
   const [isPrivate,     setIsPrivate]     = useState(false);
   const [sending,       setSending]       = useState(false);
   const [sent,          setSent]          = useState(false);
-
-  // Load gift catalog from API — abort on unmount
-  useEffect(() => {
-    let cancelled = false;
-    api.getGiftCatalog()
-      .then(d => { if (!cancelled) setGiftCatalog(d.gifts || []); })
-      .catch(() => { if (!cancelled) setGiftCatalog([]); })
-      .finally(() => { if (!cancelled) setCatalogLoading(false); });
-    return () => { cancelled = true; };
-  }, []);
 
   const giftObj = giftCatalog.find(g => g.item_id === selectedGift);
   const visibleGifts = useMemo(() => {
@@ -245,9 +237,12 @@ export default function GiftScreen({ initialRecipient = null }) {
               <option value="oldest">Oldest</option>
             </select>
           </div>
-          {catalogLoading && (
-            <div style={{ textAlign: 'center', padding: '32px 16px', color: 'var(--text-hint)', fontSize: 13 }}>
-              Loading gifts…
+          {failed ? (
+            <button type="button" className="btn btn-secondary btn-full" onClick={retry}>Retry loading gifts</button>
+          ) : catalogLoading && (
+            <div className="item-grid" role="status" aria-label="Loading gifts">
+              {Array.from({ length: 6 }, (_, index) =>
+                <div className="item-card" key={index} style={{ minHeight: 112, opacity: 0.45 }} />)}
             </div>
           )}
           {!catalogLoading && giftCatalog.length === 0 && (
