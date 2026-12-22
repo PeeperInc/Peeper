@@ -1,3 +1,4 @@
+import { useRefresh } from '../hooks/useUpdates';
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import FamilyProfile from '../components/FamilyProfile';
 import BottomSheet from '../components/BottomSheet';
@@ -795,7 +796,7 @@ function ChatTab({ family, currentUserId, onMessagesRead }) {
   const messagesRef = useRef(null);
   const stickToBottomRef = useRef(true);
   const initializedRef = useRef(false);
-  const intervalRef = useRef(null);
+  const lastReadId = useRef(null);
   const onMessagesReadRef = useRef(onMessagesRead);
 
   useEffect(() => {
@@ -815,17 +816,17 @@ function ChatTab({ family, currentUserId, onMessagesRead }) {
           if (container) container.scrollTop = container.scrollHeight;
         });
       }
-      await api.markFamilyMessagesRead();
+      const latest = nextMessages.at(-1)?.id || 0;
+      if (latest !== lastReadId.current) {
+        await api.markFamilyMessagesRead();
+        lastReadId.current = latest;
+      }
       onMessagesReadRef.current?.();
       return nextMessages;
     } catch {}
   }, []);
 
-  useEffect(() => {
-    loadMessages();
-    intervalRef.current = setInterval(loadMessages, 5000);
-    return () => clearInterval(intervalRef.current);
-  }, [loadMessages]);
+  useRefresh(loadMessages, true, 5000, 'family');
 
   async function handleSend() {
     const msg = input.trim();
@@ -919,7 +920,7 @@ function ChatTab({ family, currentUserId, onMessagesRead }) {
 }
 
 // ── Main FamilyScreen ─────────────────────────────────────────────────────────
-export default function FamilyScreen({ onViewProfile, onFamilyUnreadChange, onExpeditionAttentionChange, onGameplayOpenChange }) {
+export default function FamilyScreen({ familyUnreadCount, onViewProfile, onFamilyUnreadChange, onExpeditionAttentionChange, onGameplayOpenChange }) {
   const { user, refreshGameState, showToast } = useApp();
   const [family, setFamily]           = useState(null);
   const [members, setMembers]         = useState([]);
@@ -956,26 +957,8 @@ export default function FamilyScreen({ onViewProfile, onFamilyUnreadChange, onEx
   useEffect(() => { load(); }, [load]);
 
   useEffect(() => {
-    if (!family || activeTab === 'chat') return undefined;
-
-    let cancelled = false;
-    async function refreshUnread() {
-      try {
-        const result = await api.getFamilyUnread();
-        if (cancelled) return;
-        const nextUnread = result?.unreadCount || 0;
-        setUnreadCount(nextUnread);
-        onFamilyUnreadChange?.(nextUnread);
-      } catch {}
-    }
-
-    refreshUnread();
-    const id = window.setInterval(refreshUnread, 5000);
-    return () => {
-      cancelled = true;
-      window.clearInterval(id);
-    };
-  }, [family, activeTab, onFamilyUnreadChange]);
+    if (family && activeTab !== 'chat') setUnreadCount(familyUnreadCount || 0);
+  }, [family, activeTab, familyUnreadCount]);
 
   useEffect(() => {
     if (!family) {

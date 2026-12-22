@@ -24,23 +24,46 @@ function getInitData() {
   }))}&auth_date=9999999999&hash=devhash`;
 }
 
-async function request(method, path, body, signal) {
-  const resp = await fetch(`${BASE}${path}`, {
-    method,
-    headers: {
-      'Content-Type': 'application/json',
-      'X-Telegram-Init-Data': getInitData(),
-    },
-    body: body ? JSON.stringify(body) : undefined,
-    signal,
+let rejectedSession;
+let expeditionCache;
+const pending = new Map();
+
+export const sessionExpired = () => rejectedSession != null && rejectedSession === getInitData();
+
+function request(method, path, body, signal) {
+  const session = getInitData();
+  if (rejectedSession === session) return Promise.reject({ status: 401, message: 'Reopen Peeper from Telegram to continue.' });
+  if (rejectedSession) rejectedSession = undefined;
+  const share = !signal && (method === 'GET' || path === '/auth/login');
+  const key = method + ':' + path;
+  const active = pending.get(key);
+  if (share && active?.session === session) return active.promise;
+  if (!share && method !== 'GET' && !path.endsWith('ticket')) pending.clear();
+
+  const controller = !signal && share ? new AbortController() : null;
+  const timer = controller && setTimeout(() => controller.abort(), 15000);
+  const promise = (async () => {
+    const resp = await fetch(BASE + path, {
+      method,
+      headers: { 'Content-Type': 'application/json', 'X-Telegram-Init-Data': session },
+      body: body ? JSON.stringify(body) : undefined,
+      signal: signal || controller?.signal,
+    });
+    if (resp.status === 401 && session === getInitData() && rejectedSession !== session) {
+      rejectedSession = session;
+      expeditionCache = undefined;
+      pending.clear();
+      if (typeof window !== 'undefined') window.dispatchEvent(new Event('peeper:expired'));
+    }
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw { status: resp.status, message: data.error || 'Unknown error', data };
+    return data;
+  })().finally(() => {
+    if (timer) clearTimeout(timer);
+    if (pending.get(key)?.promise === promise) pending.delete(key);
   });
-  const data = await resp.json().catch(() => ({}));
-
-  if (!resp.ok) {
-    throw { status: resp.status, message: data.error || 'Unknown error', data };
-  }
-
-  return data;
+  if (share) pending.set(key, { session, promise });
+  return promise;
 }
 
 const get = (path) => request('GET', path);
@@ -64,6 +87,7 @@ async function frontierRequest(method, path, body) {
 export const frontierTravel = to => frontierRequest('POST','/travel',{to});
 export const frontierState = () => frontierRequest('GET','/state');
 export const frontierEvent = () => frontierRequest('GET','/event');
+export const updatesTicket = () => frontierRequest('POST','/updates-ticket', {});
 export const frontierTicket = () => frontierRequest('POST','/ticket', {});
 export const frontierStartJob = (kind, requestId) => frontierRequest('POST','/jobs', {kind,requestId});
 export const frontierJob = id => frontierRequest('GET',`/jobs/${encodeURIComponent(id)}`);
@@ -159,6 +183,7 @@ export const getGiftCatalog = () => get('/gifts/catalog');
 export const searchUsersForGift = (q) => get(`/gifts/search?q=${encodeURIComponent(q)}`);
 export const sendGift = (recipientId, giftId, message = null, isPrivate = false) =>
   post('/gifts/send', { recipientId, giftId, message, isPrivate });
+export const giftUnread = () => get('/gifts/unread');
 export const getUserGifts = (userId) => get(`/gifts/received/${userId}`);
 export const markGiftSeen = (giftId) => post(`/gifts/seen/${giftId}`, {});
 
@@ -198,7 +223,23 @@ export const getFamilyProfile = (familyId) => get(`/family/${familyId}/profile`)
 export const inviteFamilyMember = (targetUserId) => post('/family/invite', { targetUserId });
 export const getPendingInvites = () => get('/family/invites/pending');
 
-export const getExpeditionCurrent = () => get('/expeditions/current');
+export async function getExpeditionCurrent() {
+  const session = getInitData();
+  const previous = expeditionCache?.session === session ? expeditionCache : null;
+  const packet = await get('/expeditions/current?delta=1&version=' + (previous?.version || ''));
+  if (!packet.version) return packet; // Legacy server during rollback.
+  let snapshot = packet.snapshot;
+  if (!snapshot) {
+    if (!previous || !packet.changes || !Array.isArray(packet.removed)) {
+      expeditionCache = undefined;
+      return get('/expeditions/current');
+    }
+    snapshot = { ...previous.snapshot, ...packet.changes };
+    for (const key of packet.removed) delete snapshot[key];
+  }
+  if (getInitData() === session && !sessionExpired()) expeditionCache = { session, version: packet.version, snapshot };
+  return snapshot;
+}
 export const expeditionCardCommand = (expeditionId, operation, payload) =>
   post(`/expeditions/${expeditionId}/cards/${encodeURIComponent(operation)}`, payload);
 export const getExpeditionBadge = () => get('/expeditions/badge');

@@ -40,6 +40,10 @@ function createRouter(engine, live) {
     req.frontierUid = row.id;
     next();
   });
+  router.post("/updates-ticket", (req, res) => {
+    try { res.json({ ticket: live.issue(req.frontierUid, true) }); }
+    catch { res.status(503).json({ error: "Updates unavailable" }); }
+  });
   const route = (fn) => (req, res) => {
     try {
       if (

@@ -2,19 +2,18 @@ import React, { useEffect, useState, useCallback, useRef, lazy, Suspense } from 
 import * as api from './api';
 import { AppRoot } from '@telegram-apps/telegram-ui';
 import { AppProvider, useApp } from './context/AppContext';
+import { useUpdates, useRefresh } from './hooks/useUpdates';
 import { shouldPauseAppPolling } from './utils/gameplayRuntime.mjs';
 import HomeScreen       from './screens/HomeScreen';
 import { isAdmin }      from './adminConfig';
-import WardrobeScreen   from './screens/WardrobeScreen';
-import ShopScreen       from './screens/ShopScreen';
-import GiftScreen       from './screens/GiftScreen';
-import LeaderboardScreen from './screens/LeaderboardScreen';
-import ProfileScreen    from './screens/ProfileScreen';
-import FamilyScreen   from './screens/FamilyScreen';
-import OutfitsScreen  from './screens/OutfitsScreen';
-import FamilyProfile  from './components/FamilyProfile';
-import AdminScreen      from './screens/AdminScreen';
-import GlobalChatScreen from './screens/GlobalChatScreen';
+const GiftScreen = lazy(() => import('./screens/GiftScreen'));
+const LeaderboardScreen = lazy(() => import('./screens/LeaderboardScreen'));
+const ProfileScreen = lazy(() => import('./screens/ProfileScreen'));
+const FamilyScreen = lazy(() => import('./screens/FamilyScreen'));
+const OutfitsScreen = lazy(() => import('./screens/OutfitsScreen'));
+const FamilyProfile = lazy(() => import('./components/FamilyProfile'));
+const AdminScreen = lazy(() => import('./screens/AdminScreen'));
+const GlobalChatScreen = lazy(() => import('./screens/GlobalChatScreen'));
 import FrontierBoundary from './frontier/FrontierBoundary';
 const FrontierScreen = lazy(() => import('./screens/FrontierScreen'));
 
@@ -152,27 +151,16 @@ function AppContent() {
   const [frontierMissionId,setFrontierMissionId] = useState(null);
   const tabBarRef = useRef(null);
 
-  const [topGifts,    setTopGifts]    = useState([]);
-
-  // Shared gift-seen handler — called from both HomeScreen and ProfileScreen
-  const handleGiftSeen = useCallback((giftId) => {
-    setTopGifts(prev => prev.map(g => g.id === giftId ? { ...g, is_seen: 1 } : g));
-  }, []);
-
-  // Fetch gifts when user is available, and refresh when profile closes
-  const fetchTopGifts = useCallback(() => {
+  const [hasNewGifts, setHasNewGifts] = useState(false);
+  const refreshGiftBadge = useCallback(async () => {
     if (!user?.id) return;
-    api.getUserGifts(user.id).then(d => setTopGifts(d.topGifts || [])).catch(() => {});
+    try { setHasNewGifts((await api.giftUnread()).unread); } catch { /* retry on next refresh */ }
   }, [user?.id]);
 
-  useEffect(() => { fetchTopGifts(); }, [fetchTopGifts]);
-
-  // Poll for new gifts every 30s so badge appears without page reload
-  useEffect(() => {
-    if (!user?.id || shouldPauseAppPolling({ gameplayOpen })) return;
-    const interval = setInterval(fetchTopGifts, 30000);
-    return () => clearInterval(interval);
-  }, [user?.id, fetchTopGifts, gameplayOpen]);
+  const signedIn = Boolean(user?.id && initialized && !error);
+  const polling = signedIn && !shouldPauseAppPolling({ gameplayOpen });
+  useUpdates(signedIn && activeTab !== 'world');
+  useRefresh(refreshGiftBadge, polling, 30000, 'gifts');
 
   const fetchFamilyUnread = useCallback(async () => {
     if (!user?.id) {
@@ -207,24 +195,10 @@ function AppContent() {
     }
   }, [user?.id]);
 
-  useEffect(() => {
-    fetchGlobalUnread();
-  }, [fetchGlobalUnread]);
+  useRefresh(fetchGlobalUnread, polling && activeTab !== 'chat', 15000, 'global');
+  useRefresh(fetchFamilyUnread, polling, 15000, 'family');
 
-  useEffect(() => {
-    if (!user?.id || activeTab === 'chat' || shouldPauseAppPolling({ gameplayOpen })) return;
-    const interval = setInterval(fetchGlobalUnread, 15000);
-    return () => clearInterval(interval);
-  }, [activeTab, fetchGlobalUnread, gameplayOpen, user?.id]);
 
-  useEffect(() => {
-    if (!user?.id || shouldPauseAppPolling({ gameplayOpen })) return;
-    fetchFamilyUnread();
-    const interval = setInterval(fetchFamilyUnread, 15000);
-    return () => clearInterval(interval);
-  }, [user?.id, activeTab, fetchFamilyUnread, gameplayOpen]);
-
-  const hasNewGifts = topGifts.some(g => !g.is_seen);
 
   function openProfile(userId = null) {
     setProfileUserId(userId);
@@ -338,6 +312,7 @@ function AppContent() {
       )}
 
       {/* Profile overlay */}
+      <Suspense fallback={null}>
       {showProfile && (
         <div style={{
           position: 'fixed', inset: 0, zIndex: 100,
@@ -348,10 +323,8 @@ function AppContent() {
         }}>
           <style>{`@keyframes slide-up { from { transform: translateY(100%) } to { transform: translateY(0) } }`}</style>
           <ProfileScreen
-            onClose={() => { setShowProfile(false); setProfileUserId(null); fetchTopGifts(); }}
+            onClose={() => { setShowProfile(false); setProfileUserId(null); refreshGiftBadge(); }}
             initialViewUserId={profileUserId}
-            topGifts={topGifts}
-            onGiftSeen={handleGiftSeen}
             onSendGiftTo={(recipientUser) => {
               setGiftRecipient(recipientUser);
               setShowProfile(false);
@@ -367,6 +340,8 @@ function AppContent() {
         </div>
       )}
 
+      </Suspense>
+
       {/* Screen content — HomeScreen always mounted to preserve state,
            others unmount on tab switch to free memory */}
       <div className="screen-content" style={{ display: 'flex', flexDirection: 'column' }}>
@@ -381,13 +356,12 @@ function AppContent() {
             onArenaInviteConsumed={() => setArenaInviteToken(null)}
             onGameplayOpenChange={setGameplayOpen}
             isActive={activeTab === 'home' && !showProfile}
-            topGifts={topGifts}
             hasNewGifts={hasNewGifts}
-            onGiftSeen={handleGiftSeen}
             onAdminOpen={userIsAdmin ? () => setActiveTab('admin') : null}
             onOpenFrontier={() => { setFrontierMissionId(null); setActiveTab('world'); }}
           />
         </div>
+        <Suspense fallback={<div role="status" style={{padding: 20}}>Loading…</div>}>
         {viewingFamilyId && (
         <div style={{
           position: 'fixed', inset: 0, zIndex: 100,
@@ -418,6 +392,7 @@ function AppContent() {
         {activeTab === 'family'      && (
           <FamilyScreen
             onViewProfile={(uid) => { setProfileUserId(uid); setShowProfile(true); }}
+            familyUnreadCount={familyUnreadCount}
             onFamilyUnreadChange={setFamilyUnreadCount}
             onExpeditionAttentionChange={setFamilyExpeditionAttention}
             onGameplayOpenChange={setGameplayOpen}
@@ -440,7 +415,8 @@ function AppContent() {
             onUnreadChange={setGlobalUnreadCount}
           />
         )}
-        {activeTab === 'admin'       && <AdminScreen />}
+        {activeTab === 'admin' && userIsAdmin && <AdminScreen />}
+        </Suspense>
       </div>
 
       {/* Bottom Tab Bar */}

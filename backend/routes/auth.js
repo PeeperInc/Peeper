@@ -1,6 +1,6 @@
 const express = require('express');
 const router  = express.Router();
-const https   = require('https');
+const { createAvatars } = require('../avatars');
 const db      = require('../database');
 const { validateTelegramInit } = require('../auth');
 const { syncOwnedPeeper } = require('../peeperState');
@@ -19,40 +19,12 @@ const {
   syncProfileAchievementUnlocks,
 } = require('../profileCustomization');
 
-function tgApiCall(token, method) {
-  return new Promise((resolve) => {
-    https.get(`https://api.telegram.org/bot${token}/${method}`, (res) => {
-      let data = '';
-      res.on('data', c => data += c);
-      res.on('end', () => { try { resolve(JSON.parse(data)); } catch { resolve(null); } });
-    }).on('error', () => resolve(null));
-  });
-}
-
-/**
- * Fetch Telegram profile photo URL via Bot API.
- * Returns a temporary Telegram CDN URL (valid ~1h).
- * Client caches it — good enough for display.
- */
-async function fetchTelegramPhoto(telegramId) {
-  const token = process.env.BOT_TOKEN;
-  if (!token || token === 'dev') return null;
-  try {
-    const photosData = await tgApiCall(token, `getUserProfilePhotos?user_id=${telegramId}&limit=1`);
-    if (!photosData?.result?.photos?.length) return null;
-    const fileId   = photosData.result.photos[0][0].file_id;
-    const fileData = await tgApiCall(token, `getFile?file_id=${fileId}`);
-    if (!fileData?.result?.file_path) return null;
-    return `https://api.telegram.org/file/bot${token}/${fileData.result.file_path}`;
-  } catch {
-    return null;
-  }
-}
+const photos = createAvatars(db, process.env.BOT_TOKEN);
 
 /**
  * POST /api/auth/login
  */
-router.post('/login', validateTelegramInit, async (req, res) => {
+router.post('/login', validateTelegramInit, (req, res) => {
   const tgUser = req.telegramUser;
   if (!tgUser || !tgUser.id) {
     return res.status(400).json({ error: 'No user data in init data' });
@@ -62,41 +34,16 @@ router.post('/login', validateTelegramInit, async (req, res) => {
   const nowTs      = Math.floor(Date.now() / 1000);
   const resolvedUsername = tgUser.username ?? null;
   const resolvedFirstName = tgUser.first_name || 'Peeper Owner';
-  const shouldOverwriteUsername = 1;
-
-  // Refresh photo on every login — URL expires ~1h but client caches it
-  const existing    = db.prepare('SELECT photo_url, photo_updated_at FROM users WHERE telegram_id = ?').get(telegramId);
-  let photoUrl      = existing?.photo_url || null;
-  const lastUpdate  = existing?.photo_updated_at || 0;
-  // Re-fetch once per day (URL lasts ~1h but client caches; daily refresh keeps it fresh)
-  if (!photoUrl || (nowTs - lastUpdate) > 86400) {
-    const fresh = await fetchTelegramPhoto(telegramId);
-    if (fresh) { photoUrl = fresh; }
-  }
-
   db.prepare(`
-    INSERT INTO users (telegram_id, username, first_name, photo_url, photo_updated_at)
-    VALUES (?, ?, ?, ?, ?)
-    ON CONFLICT(telegram_id) DO UPDATE SET
-      username         = CASE
-                           WHEN ? THEN excluded.username
-                           ELSE username
-                         END,
-      first_name       = excluded.first_name,
-      photo_url        = COALESCE(excluded.photo_url, photo_url),
-      photo_updated_at = CASE WHEN excluded.photo_url IS NOT NULL THEN excluded.photo_updated_at ELSE photo_updated_at END
-  `).run(
-    telegramId,
-    resolvedUsername,
-    resolvedFirstName,
-    photoUrl,
-    photoUrl ? nowTs : lastUpdate,
-    shouldOverwriteUsername
-  );
+    INSERT INTO users (telegram_id, username, first_name) VALUES (?, ?, ?)
+    ON CONFLICT(telegram_id) DO UPDATE SET username=excluded.username, first_name=excluded.first_name
+  `).run(telegramId, resolvedUsername, resolvedFirstName);
 
   const user = db.prepare('SELECT * FROM users WHERE telegram_id = ?').get(telegramId);
   grantAdminTitleIfNeeded(user);
+  const started = performance.now();
   syncProfileAchievementUnlocks(user.id);
+  res.locals.achievementsMs = performance.now() - started;
 
   if (!db.prepare('SELECT id FROM peepers WHERE user_id = ?').get(user.id)) {
     db.prepare(`
@@ -107,8 +54,9 @@ router.post('/login', validateTelegramInit, async (req, res) => {
 
   db.transaction(() => {
     const freeItems = db.prepare("SELECT item_id FROM shop_items WHERE is_free = 1").all();
+    const grant = db.prepare('INSERT OR IGNORE INTO owned_items (user_id, item_id) VALUES (?, ?)');
     for (const { item_id } of freeItems) {
-      db.prepare('INSERT OR IGNORE INTO owned_items (user_id, item_id) VALUES (?, ?)').run(user.id, item_id);
+      grant.run(user.id, item_id);
     }
     grantFreeHomeItems(user.id);
   })();
@@ -143,53 +91,7 @@ router.post('/login', validateTelegramInit, async (req, res) => {
   });
 });
 
-/**
- * POST /api/auth/refresh-photo
- */
-router.post('/refresh-photo', validateTelegramInit, async (req, res) => {
-  const telegramId = String(req.telegramUser.id);
-  const photoUrl   = await fetchTelegramPhoto(telegramId);
-  if (photoUrl) {
-    db.prepare('UPDATE users SET photo_url = ?, photo_updated_at = ? WHERE telegram_id = ?')
-      .run(photoUrl, Math.floor(Date.now() / 1000), telegramId);
-  }
-  res.json({ photo_url: photoUrl });
-});
-
-/**
- * GET /api/auth/avatar/:telegramId
- * Proxies Telegram profile photo through our server.
- * Fetches on-demand if not in DB yet. Refreshes if expired.
- */
-router.get('/avatar/:telegramId', async (req, res) => {
-  const telegramId = req.params.telegramId;
-  const nowTs = Math.floor(Date.now() / 1000);
-
-  let user = db.prepare('SELECT photo_url, photo_updated_at FROM users WHERE telegram_id = ?').get(telegramId);
-  if (!user) return res.status(404).end();
-
-  // Fetch/refresh if missing or older than 24h
-  if (!user.photo_url || (nowTs - (user.photo_updated_at || 0)) > 86400) {
-    const fresh = await fetchTelegramPhoto(telegramId);
-    if (fresh) {
-      db.prepare('UPDATE users SET photo_url = ?, photo_updated_at = ? WHERE telegram_id = ?')
-        .run(fresh, nowTs, telegramId);
-      user = { photo_url: fresh };
-    }
-  }
-
-  if (!user.photo_url) return res.status(404).end();
-
-  https.get(user.photo_url, (tgRes) => {
-    if (tgRes.statusCode !== 200) {
-      // URL expired — clear and return 404, next request will re-fetch
-      db.prepare('UPDATE users SET photo_url = NULL, photo_updated_at = 0 WHERE telegram_id = ?').run(telegramId);
-      return res.status(404).end();
-    }
-    res.setHeader('Content-Type', tgRes.headers['content-type'] || 'image/jpeg');
-    res.setHeader('Cache-Control', 'public, max-age=300');
-    tgRes.pipe(res);
-  }).on('error', () => res.status(502).end());
-});
+router.post('/refresh-photo', validateTelegramInit, photos.refresh);
+router.get('/avatar/:telegramId', photos.avatar);
 
 module.exports = router;

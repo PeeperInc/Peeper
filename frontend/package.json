@@ -5,7 +5,8 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "typecheck": "tsc -p tsconfig.json"
   },
   "dependencies": {
     "@peeper/frontier-core": "file:../backend/frontier/core",
@@ -18,7 +19,11 @@
     "three": "^0.180.0"
   },
   "devDependencies": {
+    "@types/react": "18.3.33",
+    "@types/react-dom": "18.3.7",
     "@vitejs/plugin-react": "^4.3.1",
+    "sharp": "0.34.5",
+    "typescript": "5.9.3",
     "vite": "^5.4.8"
   }
 }

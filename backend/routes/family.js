@@ -569,6 +569,10 @@ router.post('/message', validateTelegramInit, (req, res) => {
     )
   `).run(family.id, family.id);
 
+  if (req.app.locals.invalidate) {
+    const members = db.prepare('SELECT user_id FROM family_members WHERE family_id=?').all(family.id);
+    req.app.locals.invalidate('family', new Set(members.map(row => row.user_id)));
+  }
   res.json({ ok: true });
 });
 

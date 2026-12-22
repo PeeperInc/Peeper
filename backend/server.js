@@ -6,10 +6,26 @@ const { getTelegramWebhookSecret } = require('./telegramWebhookAuth');
 const { startExpeditionIdempotencyRetention } = require('./expeditions/idempotencyRetention');
 
 const app = express();
+app.set('json replacer', require('./avatars').publicJson);
+app.use(require('./runtimeMetrics').createMetrics());
 const frontier = require('./frontier').createFrontier(require('./database'));
 
 // ── Middleware ──────────────────────────────────────────────────────────────
 app.use(express.json());
+app.locals.invalidate = frontier.live.invalidate;
+app.use((req, res, next) => {
+  if (req.method === 'POST' || req.method === 'DELETE') {
+    const topic = new Map([
+      ['/api/arena/queue', 'arena'],
+      ['/api/chat/message', 'global'],
+      ['/api/chat/family-invite', 'global'],
+    ]).get(req.path);
+    if (topic) res.once('finish', () => {
+      if (res.statusCode < 300) frontier.live.invalidate(topic);
+    });
+  }
+  next();
+});
 app.use(cors({
   origin: [
     'https://peeper.frenzyradio.online',
@@ -54,19 +70,17 @@ app.get('/api/health', (_req, res) => {
 
 // ── Error handler ───────────────────────────────────────────────────────────
 app.use((err, _req, res, _next) => {
-  console.error(err);
+  console.error('[api]', err.name, err.code || 'request_failed');
   res.status(500).json({ error: 'Internal server error' });
 });
 
 // ── Start ───────────────────────────────────────────────────────────────────
 const PORT = process.env.PORT || 4000;
-const httpServer = app.listen(PORT, () => {
+const httpServer = app.listen(PORT, process.env.PEEPER_BIND || '0.0.0.0', () => {
   console.log(`🐸 Peeper backend running on port ${PORT}`);
   console.log(`   NODE_ENV: ${process.env.NODE_ENV || 'development'}`);
 
-  // Start notification worker
-  const notifier = require('./notifier');
-  notifier.start(process.env.BOT_TOKEN);
+  require('./notificationProcess').supervise(httpServer);
 
   // Idempotent minigame replays are only needed for short-lived client retries.
   // Prune them on startup and once per day so their large response payloads do

@@ -193,7 +193,7 @@ async function renderHomeScene(home, peeper) {
   }
 
   try {
-    return canvas.toBuffer('image/png');
+    return await encodePng(canvas);
   } catch (e) {
     console.error('[homeRenderer] home toBuffer failed:', e.message);
     return null;
@@ -236,14 +236,23 @@ async function renderVisitHomeScene(home, viewerPeeper, ownerPeeper) {
   }
 
   try {
-    return canvas.toBuffer('image/png');
+    return await encodePng(canvas);
   } catch (e) {
     console.error('[homeRenderer] visit toBuffer failed:', e.message);
     return null;
   }
 }
 
+// The callback overload dispatches PNG compression to libuv's worker pool.
+function encodePng(canvas) {
+  return new Promise((resolve, reject) => {
+    canvas.toBuffer((err, png) => err ? reject(err) : resolve(png), 'image/png');
+  });
+}
+
 module.exports = {
+  encodePng,
+  renderPeeperOnto,
   renderHomeScene,
   renderVisitHomeScene,
 };

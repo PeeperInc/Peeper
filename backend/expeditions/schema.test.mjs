@@ -713,6 +713,18 @@ test('expedition schema exposes required columns, foreign keys, and indexes', ()
       ],
       family_expedition_actions: [
         {
+          name: 'idx_expedition_last_action',
+          origin: 'c',
+          unique: 0,
+          columns: [{ name: 'room_id', desc: 0 }, { name: 'action_type', desc: 0 }, { name: 'id', desc: 1 }],
+        },
+        {
+          name: 'idx_expedition_recent',
+          origin: 'c',
+          unique: 0,
+          columns: [{ name: 'expedition_id', desc: 0 }, { name: 'id', desc: 1 }],
+        },
+        {
           name: 'idx_family_expedition_actions_chronology',
           origin: 'c',
           unique: 0,

@@ -187,8 +187,8 @@ function readSnapshot(expeditionId) {
     SELECT * FROM family_expedition_members WHERE expedition_id = ? ORDER BY user_id
   `).all(expeditionId).map(rowToMember);
   const actions = db.prepare(`
-    SELECT * FROM family_expedition_actions WHERE expedition_id = ? ORDER BY id
-  `).all(expeditionId).map(rowToAction);
+    SELECT * FROM family_expedition_actions WHERE expedition_id = ? ORDER BY id DESC LIMIT 20
+  `).all(expeditionId).reverse().map(rowToAction);
   const roomEffects = listActiveRoomEffects(db, { expeditionId });
   return { expedition, rooms, members, actions, roomEffects, memberEvents: [] };
 }
@@ -430,12 +430,18 @@ router.use('/:id/rooms/:roomKey', (req, res, next) => {
   } catch (error) { return handleRouteError(res, error); }
 });
 
+const deltaFor = require('../expeditions/deltas').createDeltas();
 router.get('/current', (req, res) => {
+  function respond(state) {
+    if (req.query.delta !== '1') return res.json(state);
+    res.set('Cache-Control', 'private, no-store');
+    return res.json(deltaFor(req.currentUser.id, req.query.version, state));
+  }
   const family = getCurrentFamily(req.currentUser.id);
-  if (!family) return res.json(serializeFor(req.currentUser, null, null, false));
+  if (!family) return respond(serializeFor(req.currentUser, null, null, false));
   const active = getUnfinishedExpedition(family.id);
   const snapshot = active ? readSnapshot(active.id) : null;
-  return res.json(serializeFor(req.currentUser, family, snapshot, !active));
+  return respond(serializeFor(req.currentUser, family, snapshot, !active));
 });
 
 router.get('/badge', (req, res) => {

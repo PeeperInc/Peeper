@@ -12,6 +12,7 @@
  */
 
 const db      = require('./database');
+const { applyDeath } = require('./peeperState');
 const { liveStats } = require('./gameLogic');
 const { sendHungerWidget } = require('./hungerWidgets');
 const { isNotificationEnabled } = require('./notificationSettings');
@@ -95,7 +96,7 @@ async function sendCareNotification(userId, telegramId, text) {
 }
 
 async function checkHungerNotification({ userId, telegramId, live, token = botToken, send = sendHungerWidget, sendText = sendMessage }) {
-  if (live.hunger > 40) clearFlag(userId, 'hunger_30');
+  if (live.hunger > 40) { clearFlag(userId, 'hunger_30'); clearFlag(userId, 'hunger_rejected'); }
   if (live.hunger > 5) clearFlag(userId, 'hunger_zero');
   const type = live.hunger <= 0 ? 'hunger_zero' : live.hunger <= 30 ? 'hunger_30' : null;
   if (!type || !telegramId || live.alive === false || !claimHungerAlert(userId, type)) return;
@@ -123,6 +124,7 @@ async function checkHungerNotification({ userId, telegramId, live, token = botTo
       markSent(userId, type);
       if (type !== 'hunger_zero' && status.hunger <= 0) markSent(userId, 'hunger_zero');
     }
+    if (!delivered.ok && delivered.permanent) markSent(userId, 'hunger_rejected');
     return delivered;
   } finally {
     clearFlag(userId, HUNGER_ALERT_CLAIM);
@@ -177,6 +179,8 @@ function shouldSend(userId, type) {
 const HUNGER_ALERT_CLAIM = 'hunger_alert_claim';
 const claimHungerAlert = db.transaction((userId, type) => {
   if (!shouldSend(userId, type) || !isNotificationEnabled(userId, 'care_notifications')) return false;
+  const rejected = getSentAt(userId, 'hunger_rejected');
+  if (rejected && ts() - rejected < 1800) return false;
   const claimedAt = getSentAt(userId, HUNGER_ALERT_CLAIM);
   if (claimedAt !== null && ts() - claimedAt < 60) return false;
   markSent(userId, HUNGER_ALERT_CLAIM);
@@ -296,49 +300,25 @@ async function checkFrontierNotifications(options = {}) {
 async function checkAll() {
   if (!botToken) return;
 
-  const rows = db.prepare(`
-    SELECT u.id AS user_id, u.telegram_id, u.first_name, p.*
-    FROM users u
-    JOIN peepers p ON p.user_id = u.id
+  const pending = db.prepare(`
+    SELECT user_id FROM peepers p
+    WHERE p.alive=1 OR NOT EXISTS (
+      SELECT 1 FROM notifications_sent n WHERE n.user_id=p.user_id AND n.type='died'
+    ) ORDER BY user_id
   `).all();
-
-  for (const row of rows) {
+  const readPet = db.prepare(`
+    SELECT u.telegram_id, u.first_name, p.* FROM users u JOIN peepers p ON p.user_id=u.id
+    WHERE u.id=?
+  `);
+  async function checkPet({ user_id }) {
+    const row = readPet.get(user_id);
+    if (!row?.born_at) return;
     const userId     = row.user_id;
     const telegramId = row.telegram_id;
-    const name       = row.first_name || 'your Peeper';
-    if (!row || !row.born_at) continue; // skip users without a peeper
+    const name = (row.first_name || 'your Peeper').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
     const live       = liveStats(row);
 
-    // ── Auto-kill + death penalty ──────────────────────────────────────
-    // liveStats confirmed death. Guard against clock-skew bugs: skip if last_fed < 8h ago.
-    const secondsSinceFed = ts() - row.last_fed;
-    if (!live.alive && row.alive) {
-      if (secondsSinceFed < 28800) {
-        console.warn(`[notifier] applyDeath SKIPPED for user ${userId}: last_fed only ${secondsSinceFed}s ago`);
-      } else {
-      db.transaction(() => {
-        const dp          = db.prepare('SELECT slot_head, slot_body, slot_hands, slot_fren, slot_face FROM peepers WHERE user_id = ?').get(userId);
-        const equippedIds = [dp.slot_head, dp.slot_body, dp.slot_hands, dp.slot_fren, dp.slot_face].filter(Boolean);
-
-        db.prepare(`
-          UPDATE peepers
-          SET alive = 0, hp = 0,
-              slot_head = NULL, slot_body = NULL, slot_hands = NULL, slot_fren = NULL, slot_face = NULL
-          WHERE user_id = ?
-        `).run(userId);
-
-        for (const itemId of equippedIds) {
-          db.prepare('DELETE FROM owned_items WHERE user_id = ? AND item_id = ?').run(userId, itemId);
-        }
-
-        const fresh   = db.prepare('SELECT coins FROM users WHERE id = ?').get(userId);
-        const penalty = Math.floor((fresh.coins || 0) / 2);
-        if (penalty > 0) {
-          db.prepare('UPDATE users SET coins = coins - ? WHERE id = ?').run(penalty, userId);
-        }
-      })();
-      } // end secondsSinceFed check
-    }
+    if (!live.alive && row.alive && !applyDeath(userId)) return;
 
     // ── DIED ──────────────────────────────────────────────────────────
     if (!live.alive) {
@@ -348,7 +328,7 @@ async function checkAll() {
         );
         markSent(userId, 'died');
       }
-      continue;
+      return;
     }
 
     // Alive — clear died flag so next death fires again
@@ -418,6 +398,15 @@ async function checkAll() {
     }
   }
 
+  // Bound concurrency and keep each pet's care events in order.
+  const queue = pending.values();
+  async function consume() {
+    for (const job of queue) {
+      try { await checkPet(job); }
+      catch (err) { console.warn('[notifier] skipped one check', err.code || err.name); }
+    }
+  }
+  await Promise.all([consume(), consume()]);
   await checkExpeditionNotifications();
   await checkFrontierNotifications();
 }
@@ -425,20 +414,29 @@ async function checkAll() {
 // ── Start / Stop ────────────────────────────────────────────────────────────
 
 let timer = null;
+let running = false;
+async function runOnce(task = checkAll) {
+  if (running) return false;
+  running = true;
+  try {
+    await task();
+    return true;
+  } finally { running = false; }
+}
 
+let initial = null;
 function start(token) {
-  if (!token || token === 'dev') {
-    console.log('[notifier] No valid BOT_TOKEN — notifications disabled');
-    return;
-  }
+  if (!token || token === 'dev' || timer) return;
   botToken = token;
-  console.log('[notifier] Started');
-  setTimeout(() => checkAll().catch(e => console.error('[notifier]', e)), 5000);
-  timer = setInterval(() => checkAll().catch(e => console.error('[notifier]', e)), INTERVAL_MS);
+  const tick = () => runOnce().catch(e => console.error('[notifier]', e.code || e.name));
+  initial = setTimeout(tick, 5000);
+  timer = setInterval(tick, INTERVAL_MS);
 }
 
 function stop() {
-  if (timer) clearInterval(timer);
+  clearTimeout(initial);
+  clearInterval(timer);
+  timer = null;
 }
 
 module.exports = {
@@ -446,7 +444,7 @@ module.exports = {
   stop,
   checkExpeditionNotifications,
   checkFrontierNotifications,
-  _notificationInternals: { sendMessage, checkHungerNotification },
+  _notificationInternals: { runOnce, sendMessage, checkHungerNotification },
   _expeditionNotificationInternals: {
     getExpeditionApFullRows,
     getExpeditionFinishedRows,

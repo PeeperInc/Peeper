@@ -99,6 +99,7 @@ router.post('/send', validateTelegramInit, async (req, res) => {
     );
   }
 
+  req.app.locals.invalidate?.('gifts', new Set([recipient.id]));
   const updatedSender = db.prepare('SELECT coins FROM users WHERE id = ?').get(sender.id);
   res.json({
     message: `You sent ${dbGift.name} to ${recipient.first_name}! 🎁`,
@@ -106,6 +107,13 @@ router.post('/send', validateTelegramInit, async (req, res) => {
     recipient,
     coins: updatedSender.coins,
   });
+});
+
+router.get('/unread', validateTelegramInit, (req, res) => {
+  const viewer = getUser(req);
+  if (!viewer) return res.status(404).json({ error: 'User not found' });
+  const unread = db.prepare('SELECT 1 FROM gifts_received WHERE recipient_id=? AND is_seen=0 LIMIT 1').get(viewer.id);
+  res.json({ unread: Boolean(unread) });
 });
 
 /**

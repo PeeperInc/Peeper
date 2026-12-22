@@ -12,6 +12,11 @@ const db = new Database(process.env.PEEPER_DB_PATH || path.join(__dirname, 'peep
 // Enable WAL mode for better performance
 db.pragma('journal_mode = WAL');
 db.pragma('foreign_keys = ON');
+// The API finishes migrations before spawning the notification child.
+if (process.send && process.env.PEEPER_PROCESS === 'notifications') {
+  module.exports = db;
+  return;
+}
 
 db.exec(`
   CREATE TABLE IF NOT EXISTS users (
@@ -700,6 +705,10 @@ db.exec(`
     ON family_expedition_rooms(expedition_id, state);
   CREATE UNIQUE INDEX IF NOT EXISTS idx_expedition_room_identity
     ON family_expedition_rooms(id, expedition_id);
+  CREATE INDEX IF NOT EXISTS idx_expedition_last_action
+    ON family_expedition_actions(room_id, action_type, id DESC);
+  CREATE INDEX IF NOT EXISTS idx_expedition_recent
+    ON family_expedition_actions(expedition_id, id DESC);
   CREATE INDEX IF NOT EXISTS idx_family_expedition_actions_chronology
     ON family_expedition_actions(expedition_id, created_at);
   CREATE INDEX IF NOT EXISTS idx_family_expedition_history_family
@@ -1241,4 +1250,5 @@ if (cardRollout.closed > 0) {
   console.log(`[expeditions] ExpUpdate rollout closed ${cardRollout.closed} legacy expedition(s); ${cardRollout.rewards} reward cache(s) preserved`);
 }
 
+require('./avatars').ensureAvatarSchema(db);
 module.exports = db;

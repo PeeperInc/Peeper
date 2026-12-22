@@ -1,3 +1,4 @@
+import { giftPreview } from '../utils/giftPreview';
 import React, { useState, useCallback, useEffect, useMemo, useRef } from 'react';
 import { useApp } from '../context/AppContext';
 import SupporterStar from '../components/SupporterStar';
@@ -31,12 +32,15 @@ function GiftImage({ gift, size = 64, lazy = false }) {
     <div ref={ref} style={{ width: size, height: size, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
       {shouldLoad ? (
         <img
-          src={gift.file_path}
+          src={size <= 64 ? giftPreview(gift.file_path) : gift.file_path}
           alt={gift.name}
           loading="lazy"
           decoding="async"
           onLoad={() => setLoaded(true)}
-          onError={() => setErr(true)}
+          onError={({ currentTarget }) => {
+            if (currentTarget.getAttribute('src') !== gift.file_path) currentTarget.src = gift.file_path;
+            else setErr(true);
+          }}
           style={{
             width: size, height: size, objectFit: 'contain', borderRadius: 8,
             opacity: loaded ? 1 : 0, transition: 'opacity 0.2s',

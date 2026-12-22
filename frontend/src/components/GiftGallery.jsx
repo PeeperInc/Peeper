@@ -1,3 +1,4 @@
+import { giftPreview } from '../utils/giftPreview';
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { GIFT_ITEMS } from '../itemsData';
 import * as api from '../api';
@@ -36,8 +37,11 @@ function LazyGiftImage({ src, name, size = 48 }) {
   return (
     <div ref={ref} style={{ width: size, height: size, flexShrink: 0, contain: 'layout paint' }}>
       {shouldLoad ? (
-        <img src={src} alt={name} loading="lazy" decoding="async"
-          onLoad={() => setLoaded(true)} onError={() => setError(true)}
+        <img src={giftPreview(src)} alt={name} loading="lazy" decoding="async"
+          onLoad={() => setLoaded(true)} onError={({ currentTarget }) => {
+            if (currentTarget.getAttribute('src') !== src) currentTarget.src = src;
+            else setError(true);
+          }}
           style={{
             width: size, height: size, objectFit: 'contain',
             opacity: loaded ? 1 : 0, transition: 'opacity 0.2s',

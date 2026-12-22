@@ -52,14 +52,14 @@ function createRealtime(engine) {
     });
     for (const [ws, p] of clients) if (p.public) send(ws, packet);
   }
-  function issue(uid) {
+  function issue(uid, updates = false) {
     const t = Date.now();
     for (const [key, v] of tickets)
-      if (v.expires < t || v.uid === uid) tickets.delete(key);
+      if (v.expires < t || (v.uid === uid && v.updates === updates)) tickets.delete(key);
     if (tickets.size >= 2000)
       throw new Error("Live updates are busy; try again shortly");
     const ticket = crypto.randomBytes(32).toString("hex");
-    tickets.set(ticket, { uid, expires: t + 30000 });
+    tickets.set(ticket, { uid, updates, expires: t + 30000 });
     return ticket;
   }
   function attach(httpServer) {
@@ -103,10 +103,15 @@ function createRealtime(engine) {
             }
             p.uid = ticket.uid;
             clearTimeout(deadline);
+            p.updates = ticket.updates;
             if (
-              [...clients.values()].filter((x) => x.uid === p.uid).length > 3
+              [...clients.values()].filter((x) => x.uid === p.uid && x.updates === p.updates).length > 3
             ) {
               ws.close(1008, "Too many open maps");
+              return;
+            }
+            if (p.updates) {
+              send(ws, { type: "subscribed" });
               return;
             }
             const row = engine.db
@@ -121,7 +126,7 @@ function createRealtime(engine) {
             p.public = { ...row, location: "village" };
             send(ws, { type: "ready", players: presence() });
             broadcast();
-          } else if (msg.type === "presence" && Date.now() - p.last >= 1000) {
+          } else if (!p.updates && msg.type === "presence" && Date.now() - p.last >= 1000) {
             if (!engine.content.locations.some((x) => x.id === msg.location))
               return;
             p.last = Date.now();
@@ -136,7 +141,7 @@ function createRealtime(engine) {
       ws.on("close", () => {
         clearTimeout(deadline);
         clients.delete(ws);
-        broadcast();
+        if (p.public) broadcast();
       });
     });
     let beats = 0;
@@ -158,7 +163,7 @@ function createRealtime(engine) {
       }
       const t = Date.now();
       for (const [key, v] of tickets) if (v.expires < t) tickets.delete(key);
-      if (clients.size) broadcast();
+      if ([...clients.values()].some(p => p.public)) broadcast();
     }, 2500);
     interval.unref();
     httpServer.once("close", () => {
@@ -169,6 +174,13 @@ function createRealtime(engine) {
       tickets.clear();
     });
   }
-  return { issue, attach, broadcast };
+  function invalidate(topic, recipients) {
+    for (const [ws, client] of clients) {
+      if (client.updates && (!recipients || recipients.has(client.uid))) {
+        send(ws, { type: "invalidate", topic });
+      }
+    }
+  }
+  return { issue, attach, broadcast, invalidate };
 }
 module.exports = { createRealtime };

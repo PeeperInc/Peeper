@@ -1,3 +1,4 @@
+import { useRefresh } from '../hooks/useUpdates';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useApp } from '../context/AppContext';
 import BottomSheet from '../components/BottomSheet';
@@ -225,6 +226,7 @@ export default function GlobalChatScreen({ onViewProfile, onSendGift, onOpenFami
       const result = await api.getGlobalMessages();
       const nextMessages = result.messages || [];
       const nextLatestId = Number(nextMessages.at(-1)?.id || 0);
+      const markRead = !initializedRef.current || nextLatestId !== latestMessageIdRef.current;
       const hasNewMessages = initializedRef.current && nextLatestId > latestMessageIdRef.current;
       const shouldScroll = forceBottom || !initializedRef.current || stickToBottomRef.current;
       latestMessageIdRef.current = nextLatestId;
@@ -232,7 +234,7 @@ export default function GlobalChatScreen({ onViewProfile, onSendGift, onOpenFami
       setMessages(nextMessages);
       setIsAdmin(Boolean(result.isAdmin));
       setMute(result.mute || null);
-      await api.markGlobalMessagesRead().catch(() => {});
+      if (markRead) await api.markGlobalMessagesRead().catch(() => { initializedRef.current = false; });
       onUnreadChange?.(0);
       if (hasNewMessages && !shouldScroll) setNewBelow(true);
       if (shouldScroll) window.requestAnimationFrame(() => scrollToBottom(forceBottom ? 'smooth' : 'auto'));
@@ -243,11 +245,7 @@ export default function GlobalChatScreen({ onViewProfile, onSendGift, onOpenFami
     }
   }, [onUnreadChange, scrollToBottom, showToast]);
 
-  useEffect(() => {
-    loadMessages();
-    const timer = window.setInterval(() => loadMessages(), 3000);
-    return () => window.clearInterval(timer);
-  }, [loadMessages]);
+  useRefresh(loadMessages, true, 3000, 'global');
 
   useEffect(() => {
     if (cooldown <= 0) return undefined;

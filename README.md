@@ -6,7 +6,7 @@ Peeper is a Telegram Mini App built around a persistent virtual character and sh
 
 | Layer | Technology |
 | --- | --- |
-| Client | React 18, Vite, Telegram UI, PixiJS, Three.js |
+| Client | React 18, JavaScript and TypeScript, Vite, Telegram UI, PixiJS, Three.js |
 | Server | Node.js 18+, Express |
 | Data | SQLite through `better-sqlite3` |
 | Realtime | WebSocket (`ws`) |
@@ -113,7 +113,7 @@ Install and start the backend:
 
 ```bash
 cd backend
-npm install
+npm ci
 cp .env.example .env
 npm run dev
 ```
@@ -122,7 +122,7 @@ In a second terminal, install and start the frontend:
 
 ```bash
 cd frontend
-npm install
+npm ci
 npm run dev
 ```
 
@@ -168,3 +168,24 @@ npm run preview  # preview the generated bundle locally
 - Route frontend network access through `frontend/src/api.js`.
 - Keep large screens and interactive experiences isolated in their feature modules.
 - Store secrets in environment variables and generated runtime data outside Git.
+
+
+## Runtime and release checks
+
+The server opens SQLite and migrates it before starting a single notification child. Keep one API instance per database. The child uses the same database, skips migrations and exits when the parent disconnects. Use an isolated test database and `BOT_TOKEN=dev` for local checks. Never connect a test API to live Telegram.
+
+The Mini App opens an authenticated updates connection using a single-use ticket. It carries refresh hints without profile data. The map uses a separate ticket and presence state. Background polling resumes on visibility and network changes. Reopen the Mini App after an expired Telegram session.
+
+Expedition clients can request `delta=1` and pass their last version. Stale versions receive full snapshots. The original response contract is available without the query parameter. New gift previews are generated during deployment, while original uploads remain available for detail views and as fallbacks.
+
+Run these checks in a shell with Git and Node after installing both packages.
+
+```bash
+BOT_TOKEN=dev NODE_ENV=test PEEPER_DB_PATH=:memory: node --test --test-concurrency=2 $(git ls-files '*.test.mjs')
+npm run typecheck --prefix frontend
+npm run build --prefix frontend
+```
+
+The server deployment wrapper saves a SQLite backup and calls `deploy.sh` under a lock. This updater targets an existing installation. It keeps runtime uploads separate, preserves previous files under the release directory and publishes the HTML entry points after the local health checks. Keep old hashed assets available to clients that still have an open webview. Monitor free space and retain recovery snapshots independently of the live host.
+
+Check the minute summaries tagged `[metrics-ms]` for login, achievements, state and expedition latency. Confirm the notification child remains running and check for watchdog restarts. Roll back with compatible code while retaining the current database. Do not restore an old player snapshot as part of a routine code rollback.

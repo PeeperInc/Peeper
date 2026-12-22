@@ -191,6 +191,12 @@ test(
         db.prepare("SELECT COUNT(*) n FROM frontier_recruitment").get().n,
         1,
       );
+      const updates = await socket((await request("/updates-ticket", 1, {})).data.ticket);
+      assert.deepEqual(await packet(updates, p => p.type === "subscribed"), { type: "subscribed" });
+      const notice = packet(updates, p => p.type === "invalidate");
+      live.invalidate("family", new Set([2]));
+      live.invalidate("gifts", new Set([1]));
+      assert.deepEqual(await notice, { type: "invalidate", topic: "gifts" });
       const ticket = (await request("/ticket", 1, {})).data.ticket;
       const ws = await socket(ticket);
       const ready = await packet(ws, (p) => p.type === "ready");

@@ -56,7 +56,7 @@ function validateTelegramInit(req, res, next) {
 function verifyInitData(initData, botToken) {
   const params = new URLSearchParams(initData);
   const hash = params.get('hash');
-  if (!hash) return false;
+  if (!hash || !/^[0-9a-f]{64}$/i.test(hash)) return false;
 
   params.delete('hash');
 

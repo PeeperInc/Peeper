@@ -76,34 +76,25 @@ function serializeLivePeeper(peeper, nowTs = ts()) {
   };
 }
 
-function applyDeath(userId, force = false) {
-  const check = getPeeper(userId);
-  if (!check) return;
-  if (!check.alive) return;
+// Re-read inside the write lock. A care action or another check can win the race.
+const settleDeath = db.transaction((userId, force, nowTs) => {
+  const pet = getPeeper(userId);
+  if (!pet?.alive || liveStats(pet, nowTs).alive) return false;
+  if (!force && nowTs - pet.last_fed < 28800) return false;
+  const equipped = [pet.slot_head, pet.slot_body, pet.slot_hands, pet.slot_fren, pet.slot_face].filter(Boolean);
+  db.prepare(`UPDATE peepers SET alive=0, hp=0,
+    slot_head=NULL, slot_body=NULL, slot_hands=NULL, slot_fren=NULL, slot_face=NULL
+    WHERE user_id=? AND alive=1`).run(userId);
+  const remove = db.prepare('DELETE FROM owned_items WHERE user_id=? AND item_id=?');
+  for (const itemId of equipped) remove.run(userId, itemId);
+  const { coins } = db.prepare('SELECT coins FROM users WHERE id=?').get(userId);
+  const penalty = Math.floor(coins / 2);
+  if (penalty > 0) db.prepare('UPDATE users SET coins=coins-? WHERE id=?').run(penalty, userId);
+  return true;
+});
 
-  const secondsSinceFed = ts() - check.last_fed;
-  if (!force && secondsSinceFed < 28800) {
-    console.warn(`[applyDeath] BLOCKED for user ${userId}: last_fed only ${secondsSinceFed}s ago`);
-    return;
-  }
-
-  db.transaction(() => {
-    const equipped = [check.slot_head, check.slot_body, check.slot_hands, check.slot_fren, check.slot_face].filter(Boolean);
-
-    db.prepare(`UPDATE peepers SET alive=0, hp=0,
-      slot_head=NULL, slot_body=NULL, slot_hands=NULL, slot_fren=NULL, slot_face=NULL
-      WHERE user_id=?`).run(userId);
-
-    for (const itemId of equipped) {
-      db.prepare('DELETE FROM owned_items WHERE user_id=? AND item_id=?').run(userId, itemId);
-    }
-
-    const fresh = db.prepare('SELECT coins FROM users WHERE id=?').get(userId);
-    const penalty = Math.floor((fresh?.coins || 0) / 2);
-    if (penalty > 0) {
-      db.prepare('UPDATE users SET coins=coins-? WHERE id=?').run(penalty, userId);
-    }
-  })();
+function applyDeath(userId, force = false, nowTs = ts()) {
+  return settleDeath.immediate(userId, force, nowTs);
 }
 
 function syncPeeperRow(userId, nowTs = ts()) {
@@ -113,7 +104,7 @@ function syncPeeperRow(userId, nowTs = ts()) {
   if (peeper.alive) {
     const live = liveStats(peeper, nowTs);
     if (!live.alive) {
-      applyDeath(userId, true);
+      applyDeath(userId, true, nowTs);
       return getPeeper(userId);
     }
   }

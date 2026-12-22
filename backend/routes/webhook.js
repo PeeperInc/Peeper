@@ -31,7 +31,7 @@ const { liveStats } = require('../gameLogic');
 const { handleHungerWidgetQuery } = require('../hungerWidgets');
 const { getFullHomeState } = require('../homeState');
 const { syncOwnedPeeper } = require('../peeperState');
-const { renderHomeScene, renderVisitHomeScene } = require('../homeRenderer');
+const { renderHomeScene, renderVisitHomeScene, renderPeeperOnto, encodePng } = require('../homeRenderer');
 const {
   ensureNotificationSettingsRow,
   getNotificationSettings,
@@ -43,23 +43,13 @@ const {
   parseSupportPayload,
   recordSupportDonation,
 } = require('../supportState');
-const {
-  HOME_BUILTIN_FLOOR_PATH,
-  HOME_BUILTIN_WALL_PATH,
-  HOME_CANVAS_HEIGHT,
-  HOME_CANVAS_WIDTH,
-} = require('../homeConstants');
-
 const APP_URL     = 'https://peeper.frenzyradio.online';
 const PROD_HTML_DIR = '/var/www/peeper.frenzyradio.online/html';
 const BOT_USERNAME = process.env.PEEPER_BOT_USERNAME || 'PeeperGame';
 const INLINE_CACHE_DIR = path.join(getHtmlRoot(), 'generated', 'inline');
 const INLINE_CACHE_URL = `${APP_URL}/generated/inline`;
 const CANVAS_SIZE = 500;
-const HOME_PEEPER_SIZE = 255;
-const HOME_PEEPER_CENTER_X = HOME_CANVAS_WIDTH / 2;
-const HOME_PEEPER_CENTER_Y = HOME_CANVAS_HEIGHT * 0.7;
- 
+
 // Register Noto fonts for full Unicode support (emoji, special chars, cyrillic etc)
 try {
   const { registerFont } = require('canvas');
@@ -86,22 +76,18 @@ function getHtmlRoot() {
   return path.join(__dirname, '../../frontend/public');
 }
 
-function resolvePublicAsset(publicPath) {
-  if (!publicPath || typeof publicPath !== 'string') return null;
-  const relativePath = publicPath.split('?')[0].replace(/^\/+/, '');
-  const absolutePath = path.join(getHtmlRoot(), relativePath);
-  return fs.existsSync(absolutePath) ? absolutePath : null;
-}
-
-function ensureInlineCacheDir() {
-  fs.mkdirSync(INLINE_CACHE_DIR, { recursive: true });
+let nextCleanup = 0;
+async function ensureInlineCacheDir() {
+  await fs.promises.mkdir(INLINE_CACHE_DIR, { recursive: true });
+  if (Date.now() < nextCleanup) return;
+  nextCleanup = Date.now() + 3600000;
   const cutoff = Date.now() - 3 * 24 * 60 * 60 * 1000;
-  for (const entry of fs.readdirSync(INLINE_CACHE_DIR, { withFileTypes: true })) {
+  for (const entry of await fs.promises.readdir(INLINE_CACHE_DIR, { withFileTypes: true })) {
     if (!entry.isFile() || !entry.name.endsWith('.png')) continue;
     const fullPath = path.join(INLINE_CACHE_DIR, entry.name);
     try {
-      if (fs.statSync(fullPath).mtimeMs < cutoff) fs.unlinkSync(fullPath);
-    } catch {}
+      if ((await fs.promises.stat(fullPath)).mtimeMs < cutoff) await fs.promises.unlink(fullPath);
+    } catch { /* Already expired by another request. */ }
   }
 }
 
@@ -110,13 +96,15 @@ function shortHash(input) {
 }
 
 async function writeInlineCachePng(kind, userId, fingerprint, renderBuffer) {
-  ensureInlineCacheDir();
+  await ensureInlineCacheDir();
   const fileName = `${kind}-${userId}-${shortHash(fingerprint)}.png`;
   const filePath = path.join(INLINE_CACHE_DIR, fileName);
   if (!fs.existsSync(filePath)) {
     const buffer = await renderBuffer();
     if (!buffer) return null;
-    fs.writeFileSync(filePath, buffer);
+    const temp = filePath + '.' + crypto.randomUUID() + '.tmp';
+    await fs.promises.writeFile(temp, buffer);
+    await fs.promises.rename(temp, filePath);
   }
   return `${INLINE_CACHE_URL}/${fileName}`;
 }
@@ -427,7 +415,7 @@ async function renderSimpleFamilyInlineImage(family, members) {
     ctx.restore();
   }
 
-  return canvas.toBuffer('image/png');
+  return await encodePng(canvas);
 }
 
 async function buildInlineFamilyResult(user) {
@@ -627,7 +615,7 @@ async function renderPeeper(peeper) {
   await renderPeeperOnto(ctx, peeper, 0, 0, SIZE, loadImage, false);
 
   try {
-    return canvas.toBuffer('image/png');
+    return await encodePng(canvas);
   } catch (e) {
     console.error('[webhook] toBuffer failed:', e.message);
     return null;
@@ -732,151 +720,6 @@ async function handleFamilyInviteCallback(callbackQuery) {
 }
 
 
-// ── Render peeper onto existing canvas at position (transparent bg helper) ───
-async function renderPeeperOnto(ctx, peeper, x, y, size, loadImage, mirror = false) {
-  async function loadSprite(name) {
-    const p = resolvePublicAsset(`/sprites/${name}.png`);
-    if (!p) return null;
-    try { return await loadImage(p); } catch { return null; }
-  }
-
-  function drawSprite(img, flip) {
-    if (!img) return;
-    ctx.save();
-    if (flip) {
-      ctx.translate(x + size, y);
-      ctx.scale(-1, 1);
-      ctx.drawImage(img, 0, 0, size, size);
-    } else {
-      ctx.drawImage(img, x, y, size, size);
-    }
-    ctx.restore();
-  }
-
-  const isAlive = Boolean(peeper.alive ?? true);
-
-  if (!isAlive) {
-    const dead = await loadSprite('dead');
-    if (dead) {
-      drawSprite(dead, mirror);
-      return;
-    }
-
-    ctx.save();
-    ctx.font = `${size * 0.35}px serif`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText('💀', x + size / 2, y + size / 2);
-    ctx.restore();
-    return;
-  }
-
-  const base = await loadSprite('base');
-  if (base) {
-    drawSprite(base, mirror);
-  } else {
-    ctx.save();
-    ctx.fillStyle = '#6DBF6A';
-    ctx.beginPath();
-    ctx.arc(x + size / 2, y + size / 2, size * 0.28, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
-  }
-  if (peeper.slot_body)  drawSprite(await loadSprite(peeper.slot_body), mirror);
-  if (peeper.slot_face)  drawSprite(await loadSprite(peeper.slot_face), mirror);
-  if (peeper.slot_head)  drawSprite(await loadSprite(peeper.slot_head), mirror);
-  if (peeper.slot_hands) drawSprite(await loadSprite(peeper.slot_hands), mirror);
-  if (peeper.slot_fren)  drawSprite(await loadSprite(peeper.slot_fren), mirror);
-}
-
-async function drawHomeLayer(ctx, loadImage, publicPath) {
-  const absolutePath = resolvePublicAsset(publicPath);
-  if (!absolutePath) return false;
-
-  try {
-    const image = await loadImage(absolutePath);
-    ctx.drawImage(image, 0, 0, HOME_CANVAS_WIDTH, HOME_CANVAS_HEIGHT);
-    return true;
-  } catch (e) {
-    console.warn('[webhook] drawHomeLayer failed:', publicPath, e.message);
-    return false;
-  }
-}
-
-async function renderHome(home, peeper) {
-  let createCanvas, loadImage;
-  try {
-    ({ createCanvas, loadImage } = require('canvas'));
-  } catch (e) {
-    console.warn('[webhook] canvas not available for home render:', e.message);
-    return null;
-  }
-
-  const canvas = createCanvas(HOME_CANVAS_WIDTH, HOME_CANVAS_HEIGHT);
-  const ctx = canvas.getContext('2d');
-
-  const bg = ctx.createLinearGradient(0, 0, 0, HOME_CANVAS_HEIGHT);
-  bg.addColorStop(0, '#efe4d0');
-  bg.addColorStop(0.55, '#e4d4bc');
-  bg.addColorStop(1, '#ccb393');
-  ctx.fillStyle = bg;
-  ctx.fillRect(0, 0, HOME_CANVAS_WIDTH, HOME_CANVAS_HEIGHT);
-
-  const glow = ctx.createRadialGradient(
-    HOME_CANVAS_WIDTH / 2,
-    HOME_CANVAS_HEIGHT * 0.12,
-    24,
-    HOME_CANVAS_WIDTH / 2,
-    HOME_CANVAS_HEIGHT * 0.12,
-    HOME_CANVAS_WIDTH * 0.55
-  );
-  glow.addColorStop(0, 'rgba(255,255,255,0.28)');
-  glow.addColorStop(1, 'rgba(255,255,255,0)');
-  ctx.fillStyle = glow;
-  ctx.fillRect(0, 0, HOME_CANVAS_WIDTH, HOME_CANVAS_HEIGHT);
-
-  const slots = home?.slots || {};
-  const backDecor = Array.isArray(slots.back_decor)
-    ? [...slots.back_decor].sort((a, b) => (a.sort_order || 0) - (b.sort_order || 0))
-    : [];
-  const foregroundSource = slots.foreground_items ?? slots.foreground_item;
-  const foregroundItems = Array.isArray(foregroundSource)
-    ? [...foregroundSource].sort((a, b) => (a.sort_order || 0) - (b.sort_order || 0))
-    : (foregroundSource ? [foregroundSource] : []);
-
-  await drawHomeLayer(ctx, loadImage, HOME_BUILTIN_WALL_PATH);
-  await drawHomeLayer(ctx, loadImage, slots.wall_base?.file_path);
-  await drawHomeLayer(ctx, loadImage, HOME_BUILTIN_FLOOR_PATH);
-  await drawHomeLayer(ctx, loadImage, slots.floor_base?.file_path);
-  await drawHomeLayer(ctx, loadImage, slots.floor_cover?.file_path);
-
-  for (const item of backDecor) {
-    await drawHomeLayer(ctx, loadImage, item.file_path);
-  }
-
-  await renderPeeperOnto(
-    ctx,
-    peeper,
-    Math.round(HOME_PEEPER_CENTER_X - HOME_PEEPER_SIZE / 2),
-    Math.round(HOME_PEEPER_CENTER_Y - HOME_PEEPER_SIZE / 2),
-    HOME_PEEPER_SIZE,
-    loadImage,
-    false
-  );
-
-  for (const item of foregroundItems) {
-    await drawHomeLayer(ctx, loadImage, item.file_path);
-  }
-
-  try {
-    return canvas.toBuffer('image/png');
-  } catch (e) {
-    console.error('[webhook] home toBuffer failed:', e.message);
-    return null;
-  }
-}
-
-// ── /PNGpeeper — transparent background PNG sent as document ─────────────────
 async function handlePNGPeeper(chatId, fromUserId, firstName) {
   const user   = db.prepare('SELECT * FROM users WHERE telegram_id=?').get(String(fromUserId));
   const peeper = user ? db.prepare('SELECT * FROM peepers WHERE user_id=?').get(user.id) : null;
@@ -900,7 +743,7 @@ async function handlePNGPeeper(chatId, fromUserId, firstName) {
 
   await renderPeeperOnto(ctx, peeper, 0, 0, SIZE, loadImage, false);
 
-  const buf = canvas.toBuffer('image/png');
+  const buf = await encodePng(canvas);
   const token = botToken();
   if (!token || token === 'dev') return;
 
@@ -919,188 +762,6 @@ async function handlePNGPeeper(chatId, fromUserId, firstName) {
 }
 
 // ── /myfamily — group render of all family peepers ───────────────────────────
-async function handleMyFamily(chatId, fromUserId, firstName) {
-  const user = db.prepare('SELECT * FROM users WHERE telegram_id=?').get(String(fromUserId));
-  if (!user) { await sendMessage(chatId, `You don't have an account yet 🐸`); return; }
-
-  const family = db.prepare(`
-    SELECT f.* FROM families f
-    JOIN family_members fm ON fm.family_id = f.id
-    WHERE fm.user_id = ?
-  `).get(user.id);
-
-  if (!family) {
-    await sendMessage(
-      chatId,
-      `You're not in a family yet! Create or join one in the app \u{1F468}\u200D\u{1F469}\u200D\u{1F467}`,
-      { inline_keyboard: [[openAppButton('\u{1F438} Open Peeper', chatId)]] },
-    );
-    return;
-  }
-
-  if (!family) {
-    await sendMessage(chatId, `You're not in a family yet! Create or join one in the app 👨‍👩‍👧`,
-      { inline_keyboard: [[openAppButton('🐸 Open Peeper', chatId)]] });
-    return;
-  }
-
-  // Get all members: founder first, rest sorted by coins_spent desc
-  const members = db.prepare(`
-    SELECT u.id, u.first_name, fm.joined_at,
-           p.slot_head, p.slot_body, p.slot_hands, p.slot_fren, p.slot_face, p.alive,
-           COALESCE(gs.coins_spent, 0) AS coins_spent
-    FROM family_members fm
-    JOIN users u ON u.id = fm.user_id
-    LEFT JOIN peepers p ON p.user_id = u.id
-    LEFT JOIN (
-      SELECT sender_id, COALESCE(SUM(gift_price),0) AS coins_spent
-      FROM gifts_received GROUP BY sender_id
-    ) gs ON gs.sender_id = u.id
-    WHERE fm.family_id = ?
-    ORDER BY CASE WHEN u.id = ? THEN 0 ELSE 1 END,
-             COALESCE(gs.coins_spent, 0) DESC
-  `).all(family.id, family.founder_id);
-
-  if (members.length === 0) { await sendMessage(chatId, '❌ No members found.'); return; }
-
-  let createCanvas, loadImage;
-  try { ({ createCanvas, loadImage } = require('canvas')); }
-  catch (e) { await sendMessage(chatId, '❌ Render unavailable.'); return; }
-
-  // Canvas layout:
-  // - members form a gentle arc (center lowest, edges slightly higher)
-  // - founder drawn FIRST (behind everyone), positioned higher (70% up from arc center)
-  const SPRITE   = 320;
-  const HSTEP    = SPRITE * 0.37;
-  const MAX_SIDE = 4;
-  const W        = Math.ceil(HSTEP * MAX_SIDE * 2 + SPRITE) + 140;
-  const H        = SPRITE + 360;  // tall enough for founder above + labels below
-
-  const canvas = createCanvas(W, H);
-  const ctx    = canvas.getContext('2d');
-
-  // Background
-  ctx.fillStyle = '#1a1a2e';
-  ctx.fillRect(0, 0, W, H);
-  const grad = ctx.createRadialGradient(W/2, H*0.45, 40, W/2, H*0.45, W*0.7);
-  grad.addColorStop(0, 'rgba(107,191,106,0.1)');
-  grad.addColorStop(1, 'rgba(0,0,0,0)');
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, W, H);
-
-  const founder = members[0];
-  const rest    = members.slice(1);
-
-  const centerX = W / 2;
-  // Arc row: members sit at baseY (center lowest, edges slightly higher)
-  const baseY    = H * 0.42;   // +30px lower than before
-  const paraA    = 10;
-  const SPACING  = HSTEP + 10; // 10px extra spacing between peepers
-
-  // Founder stays at original height (not lowered), behind all
-  const founderY = baseY - SPRITE * 0.70;
-  const founderX = centerX - SPRITE / 2;
-
-  function getMemberPos(restIdx) {
-    if (restIdx === 0) return { x: centerX - SPRITE/2, y: baseY, mirror: false };
-    const pair    = Math.ceil(restIdx / 2);
-    const isRight = (restIdx % 2 === 0);
-    const dx      = SPACING * pair * (isRight ? 1 : -1);
-    const dy      = -paraA * pair * pair;
-    return { x: centerX - SPRITE/2 + dx, y: baseY + dy, mirror: isRight };
-  }
-
-  // Sort rest by coins_spent desc (top spender = #2 = center)
-  const restSorted = rest.slice().sort((a, b) => (b.coins_spent || 0) - (a.coins_spent || 0));
-
-  // Draw founder FIRST (behind all)
-  await renderPeeperOnto(ctx, founder, founderX, founderY, SPRITE, loadImage, false);
-
-  // Draw arc members back-to-front (outermost first)
-  for (let i = restSorted.length - 1; i >= 0; i--) {
-    const pos = getMemberPos(i);
-    if (!pos || !restSorted[i]) continue;
-    await renderPeeperOnto(ctx, restSorted[i], pos.x, pos.y, SPRITE, loadImage, pos.mirror);
-  }
-
-  // ── Labels (drawn after all sprites) ────────────────────────────────────
-  // Helper: draw label pill with ascii-safe name
-  function drawLabel(name, cx, cy, color = '#ffffff', bgAlpha = 0.55) {
-    const safe = (name || '?').slice(0, 14);
-    ctx.font = 'bold 22px Noto, NotoEmoji, sans-serif';
-    ctx.textAlign = 'center';
-    const tw = ctx.measureText(safe).width;
-    ctx.fillStyle = `rgba(0,0,0,${bgAlpha})`;
-    ctx.beginPath();
-    ctx.roundRect(cx - tw/2 - 8, cy - 18, tw + 16, 26, 8);
-    ctx.fill();
-    ctx.fillStyle = color;
-    ctx.fillText(safe, cx, cy);
-  }
-
-  // Founder label with star crown drawn as shape
-  const flx = founderX + SPRITE / 2;
-  const fly  = founderY + SPRITE * 0.82;
-  // Draw a simple crown shape instead of emoji
-  ctx.save();
-  ctx.fillStyle = '#ffd700';
-  const cw = 32, ch = 20, cx0 = flx - cw/2, cy0 = fly - 38;
-  ctx.beginPath();
-  ctx.moveTo(cx0, cy0 + ch);
-  ctx.lineTo(cx0, cy0 + 6);
-  ctx.lineTo(cx0 + cw*0.25, cy0 + 12);
-  ctx.lineTo(cx0 + cw*0.5,  cy0);
-  ctx.lineTo(cx0 + cw*0.75, cy0 + 12);
-  ctx.lineTo(cx0 + cw,      cy0 + 6);
-  ctx.lineTo(cx0 + cw,      cy0 + ch);
-  ctx.closePath();
-  ctx.fill();
-  ctx.restore();
-  drawLabel(founder.first_name || '?', flx, fly, '#ffd700');
-
-  // Member labels
-  for (let idx = 0; idx < restSorted.length; idx++) {
-    const pos = getMemberPos(idx);
-    if (!pos || !restSorted[idx]) continue;
-    const lx = pos.x + SPRITE / 2;
-    const ly = pos.y + SPRITE * 0.84;
-    drawLabel(restSorted[idx].first_name || '?', lx, ly);
-  }
-
-  // Family name at bottom
-  ctx.font      = 'bold 32px Noto, NotoEmoji, sans-serif';
-  ctx.textAlign = 'center';
-  const famName = (family.name || '').slice(0, 24);
-  const fnw = ctx.measureText(famName).width;
-  ctx.fillStyle = 'rgba(0,0,0,0.6)';
-  ctx.beginPath();
-  ctx.roundRect(W/2 - fnw/2 - 16, H - 52, fnw + 32, 40, 10);
-  ctx.fill();
-  ctx.fillStyle = '#aaffaa';
-  ctx.fillText(famName, W/2, H - 22);
-
-  const buf    = canvas.toBuffer('image/png');
-  const token  = botToken();
-  if (!token || token === 'dev') return;
-
-  try {
-    const form = new FormData();
-    form.append('chat_id', String(chatId));
-    form.append('caption', `👨‍👩‍👧 <b>${family.name}</b> family`);
-    form.append('parse_mode', 'HTML');
-    form.append('photo', new Blob([buf], { type: 'image/png' }), 'family.png');
-    const resp = await fetch(`https://api.telegram.org/bot${token}/sendPhoto`, { method: 'POST', body: form });
-    if (!resp.ok) {
-      const err = await resp.json().catch(() => ({}));
-      console.warn('[webhook] myfamily photo failed:', err.description);
-      await sendMessage(chatId, '❌ Could not send family picture.');
-    }
-  } catch (e) { console.error('[webhook] myfamily error:', e.message); }
-}
-
-
-// ── /together @username — render two peepers side by side ────────────────────
-// /myfamily v2 - balanced family portrait with highlighted founder
 async function handleMyFamilyV2(chatId, fromUserId, firstName) {
   const user = db.prepare('SELECT * FROM users WHERE telegram_id=?').get(String(fromUserId));
   if (!user) { await sendMessage(chatId, `You don't have an account yet рџђё`); return; }
@@ -1339,7 +1000,7 @@ async function handleMyFamilyV2(chatId, fromUserId, firstName) {
   await renderPeeperOnto(ctx, founder, founderX, founderY, founderSize, loadImage, false);
   drawFounderBadge(founder.first_name || '?', founderX + founderSize / 2, founderY - 24);
 
-  const buf = canvas.toBuffer('image/png');
+  const buf = await encodePng(canvas);
   const token = botToken();
   if (!token || token === 'dev') return;
 
@@ -1451,7 +1112,7 @@ async function handleTogether(chatId, fromUserId, firstName, targetUser, targetL
     ctx.restore();
   }
 
-  const buf   = canvas.toBuffer('image/png');
+  const buf   = await encodePng(canvas);
   const token = botToken();
   if (!token || token === 'dev') return;
 

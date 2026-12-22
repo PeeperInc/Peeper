@@ -52,6 +52,7 @@ function reducer(state, action) {
       return {
         ...state,
         initialized: true,
+        error: null,
         loading: false,
         user: action.payload.user,
         peeper: action.payload.peeper,
@@ -129,6 +130,12 @@ export function AppProvider({ children }) {
   const showToast = useCallback((msg, duration = 2500) => {
     dispatch({ type: 'SET_TOAST', payload: msg });
     setTimeout(() => dispatch({ type: 'SET_TOAST', payload: null }), duration);
+  }, []);
+
+  useEffect(() => {
+    const onExpired = () => dispatch({ type: 'SET_ERROR', payload: 'Session expired. Close this window and reopen Peeper from Telegram.' });
+    window.addEventListener('peeper:expired', onExpired);
+    return () => window.removeEventListener('peeper:expired', onExpired);
   }, []);
 
   const initialize = useCallback(async () => {

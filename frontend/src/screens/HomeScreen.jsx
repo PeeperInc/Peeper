@@ -1,3 +1,4 @@
+import { useRefresh } from '../hooks/useUpdates';
 import React, { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useApp } from '../context/AppContext';
 import { useLiveStats } from '../hooks/useLiveStats';
@@ -788,7 +789,6 @@ export default function HomeScreen({
   onArenaInviteConsumed = null,
   onGameplayOpenChange = null,
   isActive = true,
-  topGifts = [],
   hasNewGifts = false,
   onAdminOpen = null,
   onOpenFrontier = null,
@@ -1000,47 +1000,11 @@ export default function HomeScreen({
     };
   }, [gameplayOpen, onGameplayOpenChange]);
 
-  useEffect(() => {
-    if (!isActive || gameplayOpen) return;
-    refreshGameState();
-  }, [gameplayOpen, isActive, refreshGameState]);
-
-  useEffect(() => {
-    if (!isActive || gameplayOpen) return undefined;
-    const id = setInterval(() => {
-      refreshGameState();
-    }, 30000);
-    return () => clearInterval(id);
-  }, [gameplayOpen, isActive, refreshGameState]);
-
-  useEffect(() => {
-    if (!isActive || gameplayOpen) return undefined;
-    let cancelled = false;
-    const refreshArenaQueue = async () => {
-      try {
-        const result = await api.arenaPublicQueueStatus();
-        if (!cancelled) setArenaQueueActive(Boolean(result?.active));
-      } catch {
-        if (!cancelled) setArenaQueueActive(false);
-      }
-    };
-    refreshArenaQueue();
-    const id = setInterval(refreshArenaQueue, 5000);
-    return () => {
-      cancelled = true;
-      clearInterval(id);
-    };
-  }, [gameplayOpen, isActive]);
-
-  useEffect(() => {
-    const onVisible = () => {
-      if (document.visibilityState === 'visible' && isActive && !gameplayOpen) {
-        refreshGameState();
-      }
-    };
-    document.addEventListener('visibilitychange', onVisible);
-    return () => document.removeEventListener('visibilitychange', onVisible);
-  }, [gameplayOpen, isActive, refreshGameState]);
+  useRefresh(refreshGameState, isActive && !gameplayOpen, 30000);
+  useRefresh(async () => {
+    const result = await api.arenaPublicQueueStatus();
+    setArenaQueueActive(Boolean(result?.active));
+  }, isActive && !gameplayOpen, 5000, 'arena');
 
   useEffect(() => {
     if (!isActive || gameplayOpen || !awaitingServerState) return;
@@ -1214,7 +1178,6 @@ export default function HomeScreen({
     : spongeMode
       ? `Wash your Peeper - ${Math.max(0, Math.round(cleanupProgress * 100))}%`
       : 'Press Sponge and scrub';
-  void topGifts;
 
   return (
     <div className="home-screen-shell">

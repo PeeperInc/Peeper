@@ -15,6 +15,11 @@ const frontierCombat = path.resolve(
 );
 
 export default defineConfig({
+  define: {
+    __GIFT_PREVIEWS__: process.env.PEEPER_PREVIEW_DIR
+      ? fs.readFileSync(path.join(process.env.PEEPER_PREVIEW_DIR, 'manifest.json'), 'utf8')
+      : '{}',
+  },
   plugins: [
     react(),
     {

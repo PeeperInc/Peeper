@@ -54,3 +54,42 @@ test('a stalled Sausage Quest reward request still aborts and can be retried', a
   assert.equal(n.requests[0].signal.aborted, true);
   assert.deepEqual(n.cleared, n.timers);
 });
+
+
+test('simultaneous reads share their request and a rejected session stops retrying', async t => {
+  const original = globalThis.fetch;
+  const prevWindow = globalThis.window;
+  const web = new EventTarget();
+  web.Telegram = { WebApp: { initData: 'session-one' } };
+  globalThis.window = web;
+  let calls = 0, events = 0;
+  web.addEventListener('peeper:expired', () => events++);
+  globalThis.fetch = async () => {
+    calls++;
+    return Response.json({}, { status: calls === 1 ? 401 : 200 });
+  };
+  t.after(() => { globalThis.fetch = original; globalThis.window = prevWindow; });
+  const first = api.getFamilyUnread();
+  assert.equal(first, api.getFamilyUnread());
+  await assert.rejects(first, { status: 401 });
+  await assert.rejects(api.getGameState(), { status: 401 });
+  assert.equal(calls, 1);
+  assert.equal(events, 1);
+  web.Telegram.WebApp.initData = 'session-two';
+  await api.login();
+  assert.equal(calls, 2);
+});
+
+test('expedition incremental packets merge changes and remove old sections', async t => {
+  const original = globalThis.fetch;
+  const packets = [
+    { version: 'v1', snapshot: { map: [1], member: 1, cardCombat: {} } },
+    { version: 'v2', changes: { member: 2 }, removed: ['cardCombat'] },
+    { version: 'v3', snapshot: { member: 3 } },
+  ];
+  globalThis.fetch = async () => Response.json(packets.shift());
+  t.after(() => { globalThis.fetch = original; });
+  await api.getExpeditionCurrent();
+  assert.deepEqual(await api.getExpeditionCurrent(), { map: [1], member: 2 });
+  assert.deepEqual(await api.getExpeditionCurrent(), { member: 3 });
+});
